@@ -795,6 +795,9 @@ class SettingsPage(QWidget):
         backup = W.ghost_btn("نسخ احتياطي الآن")
         backup.clicked.connect(self.backup_now)
         root.addWidget(backup)
+        restore = W.ghost_btn("استرجاع نسخة احتياطية")
+        restore.clicked.connect(self.restore_backup)
+        root.addWidget(restore)
         root.addStretch()
 
     def _get(self, key):
@@ -831,6 +834,39 @@ class SettingsPage(QWidget):
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         path = svc.backup_db(self.con, os.path.join(folder, f"backup-{stamp}.db"))
         W.show_info(self, f"تم النسخ الاحتياطي:\n{path}")
+
+    def restore_backup(self):
+        from PySide6.QtWidgets import QFileDialog, QMessageBox
+        from .. import db as dbmod
+        folder = os.path.join(os.path.dirname(dbmod.default_db_path()), "backups")
+        path, _ = QFileDialog.getOpenFileName(
+            self, "اختر النسخة الاحتياطية", folder, "نسخ احتياطية (*.db)")
+        if not path:
+            return
+        answer = QMessageBox.question(
+            self, "استرجاع نسخة احتياطية",
+            "سيتم استبدال البيانات الحالية بهذه النسخة.\n"
+            "ستُحفظ نسخة من البيانات الحالية أولاً للأمان.\n\nمتأكد؟")
+        if answer != QMessageBox.Yes:
+            return
+        import datetime, shutil, sqlite3
+        # التحقق أن الملف قاعدة بيانات سليمة من المنظومة
+        try:
+            check = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            ok = check.execute(
+                "SELECT name FROM sqlite_master WHERE name='invoices'").fetchone()
+            check.close()
+            if not ok:
+                raise ValueError
+        except Exception:
+            W.show_error(self, "هذا الملف ليس نسخة احتياطية سليمة من المنظومة")
+            return
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        svc.backup_db(self.con, os.path.join(folder, f"before-restore-{stamp}.db"))
+        self.con.close()
+        shutil.copyfile(path, dbmod.default_db_path())
+        W.show_info(self, "تم الاسترجاع بنجاح. أغلق البرنامج وافتحه من جديد.")
+        self.window().close()
 
     def refresh(self):
         roles = {"manager": "مدير", "cashier": "كاشير",
