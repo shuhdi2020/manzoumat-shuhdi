@@ -51,7 +51,7 @@ class MainWindow(QMainWindow):
         side = QVBoxLayout(sidebar)
         side.setContentsMargins(16, 20, 16, 16)
         side.setSpacing(6)
-        brand = QLabel("شُهدي")
+        brand = QLabel("منظومة شُهدي")
         brand.setObjectName("brand")
         brand.setAlignment(Qt.AlignCenter)
         side.addWidget(brand)

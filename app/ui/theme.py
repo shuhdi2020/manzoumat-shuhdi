@@ -9,7 +9,7 @@ QSS = f"""
 * {{ font-family: "Segoe UI", "Tahoma", sans-serif; font-size: 15px; color: {C['ink']}; }}
 QMainWindow, QDialog {{ background: {C['ivory']}; }}
 QWidget#sidebar {{ background: {C['navy_dark']}; }}
-QLabel#brand {{ color: {C['gold']}; font-size: 26px; font-weight: bold; }}
+QLabel#brand {{ color: {C['gold']}; font-size: 30px; font-weight: bold; font-family: 'Amiri', 'Traditional Arabic', serif; letter-spacing: 1px; padding: 14px 6px 10px 6px; }}
 QLabel#brandSub {{ color: {C['gold_light']}; font-size: 12px; }}
 QPushButton.nav {{
     background: transparent; color: #D8DEEA; border: none; text-align: left;
