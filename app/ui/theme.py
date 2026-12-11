@@ -12,7 +12,7 @@ QWidget#sidebar {{ background: {C['navy_dark']}; }}
 QLabel#brand {{ color: {C['gold']}; font-size: 26px; font-weight: bold; }}
 QLabel#brandSub {{ color: {C['gold_light']}; font-size: 12px; }}
 QPushButton.nav {{
-    background: transparent; color: #D8DEEA; border: none; text-align: right;
+    background: transparent; color: #D8DEEA; border: none; text-align: left;
     padding: 12px 16px; font-size: 16px; border-radius: 10px;
 }}
 QPushButton.nav:hover {{ background: {C['navy_soft']}; color: white; }}

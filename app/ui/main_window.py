@@ -134,7 +134,7 @@ class MainWindow(QMainWindow):
         content_layout.addWidget(self.stack, 1)
         layout.addWidget(content, 1)
         self.setCentralWidget(central)
-        self.statusBar().showMessage(f"{APP_NAME} — {DESIGNER_NAME}")
+        self.statusBar().showMessage(APP_NAME)
         self._tick()
         timer = QTimer(self)
         timer.timeout.connect(self._tick)
