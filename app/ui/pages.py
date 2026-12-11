@@ -798,6 +798,13 @@ class SettingsPage(QWidget):
         restore = W.ghost_btn("استرجاع نسخة احتياطية")
         restore.clicked.connect(self.restore_backup)
         root.addWidget(restore)
+        reset = QPushButton("⚠  تصفير البرنامج بالكامل")
+        reset.setStyleSheet(
+            "background:#B3261E;color:white;font-weight:bold;"
+            "border-radius:10px;padding:14px;font-size:16px;")
+        reset.setCursor(Qt.PointingHandCursor)
+        reset.clicked.connect(self.reset_all)
+        root.addWidget(reset)
         root.addStretch()
 
     def _get(self, key):
@@ -866,6 +873,38 @@ class SettingsPage(QWidget):
         self.con.close()
         shutil.copyfile(path, dbmod.default_db_path())
         W.show_info(self, "تم الاسترجاع بنجاح. أغلق البرنامج وافتحه من جديد.")
+        self.window().close()
+
+    def reset_all(self):
+        from PySide6.QtWidgets import QInputDialog, QMessageBox
+        from .. import db as dbmod
+        # الرسالة الأولى: احترازية
+        first = QMessageBox.warning(
+            self, "⚠ تصفير البرنامج",
+            "تنبيه احترازي: تصفير البرنامج يمسح كل البيانات نهائياً —\n"
+            "الأصناف والعملاء والفواتير والحسابات والمستخدمين —\n"
+            "ويصبح البرنامج كأنه جديد من أول مرة.\n\n"
+            "هل أنت متأكد أنك تريد المتابعة؟",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if first != QMessageBox.Yes:
+            return
+        # أثناء التأكيد: كتابة كلمة التصفير
+        text, ok = QInputDialog.getText(
+            self, "تأكيد التصفير",
+            "للتأكيد النهائي اكتب كلمة: تصفير")
+        if not ok or text.strip() != "تصفير":
+            W.show_info(self, "أُلغي التصفير — بياناتك كما هي.")
+            return
+        import datetime, os as _os
+        folder = _os.path.join(_os.path.dirname(dbmod.default_db_path()), "backups")
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        svc.backup_db(self.con, _os.path.join(folder, f"before-reset-{stamp}.db"))
+        self.con.close()
+        _os.remove(dbmod.default_db_path())
+        # بعد التأكيد
+        W.show_info(self, "تم تصفير البرنامج بنجاح ✓\n"
+                          "حُفظت نسخة أمان من البيانات القديمة في مجلد النسخ الاحتياطية.\n"
+                          "أغلق البرنامج وافتحه من جديد لبدء الإعداد.")
         self.window().close()
 
     def refresh(self):
