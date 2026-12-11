@@ -92,14 +92,6 @@ class MainWindow(QMainWindow):
             scroll.setWidget(self.pages[key])
             self.stack.addWidget(scroll)
         side.addStretch()
-        self.clock_label = QLabel("")
-        self.clock_label.setObjectName("brand")
-        self.clock_label.setAlignment(Qt.AlignCenter)
-        side.addWidget(self.clock_label)
-        self.date_label = QLabel("")
-        self.date_label.setObjectName("brandSub")
-        self.date_label.setAlignment(Qt.AlignCenter)
-        side.addWidget(self.date_label)
         calc_btn = QPushButton("🧮  الحاسبة")
         calc_btn.setProperty("class", "nav")
         calc_btn.setCursor(Qt.PointingHandCursor)
@@ -153,8 +145,6 @@ class MainWindow(QMainWindow):
         now = datetime.datetime.now()
         clock = now.strftime("%I:%M:%S %p").replace("AM", "صباحاً").replace("PM", "مساءً")
         date = f"{days[now.weekday()]} — {now.strftime('%Y-%m-%d')}"
-        self.clock_label.setText(clock)
-        self.date_label.setText(date)
         if hasattr(self, "header_clock"):
             self.header_clock.setText(clock)
             self.header_date.setText(date)
