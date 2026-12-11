@@ -397,7 +397,7 @@ class CashboxPage(QWidget):
         expected = svc.cashbox_balance(self.con)
         diff = actual - expected
         if not self.actual.text().strip():
-            self.diff_label.setText("اكتب العد الفعلي")
+            self.diff_label.setText("—")
             cls = "hint"
         elif diff == 0:
             self.diff_label.setText("مطابق ✓")
