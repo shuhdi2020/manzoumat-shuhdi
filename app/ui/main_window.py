@@ -163,7 +163,7 @@ class MainWindow(QMainWindow):
         for k, btn in self.nav_buttons.items():
             btn.setChecked(k == key)
         page = self.pages[key]
-        self.stack.setCurrentWidget(page)
+        self.stack.setCurrentIndex([k for _, k in PAGES].index(key))
         if hasattr(page, "refresh"):
             page.refresh()
         if hasattr(page, "refresh_parties"):
