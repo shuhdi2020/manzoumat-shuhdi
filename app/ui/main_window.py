@@ -4,8 +4,8 @@ import datetime
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QScroller,
-    QHBoxLayout, QLabel, QMainWindow, QPushButton, QStackedWidget,
+    QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton, QScrollArea,
+    QScroller, QStackedWidget,
     QVBoxLayout, QWidget,
 )
 
@@ -84,7 +84,13 @@ class MainWindow(QMainWindow):
             btn.clicked.connect(lambda _=False, k=key: self.show_page(k))
             side.addWidget(btn)
             self.nav_buttons[key] = btn
-            self.stack.addWidget(self.pages[key])
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.NoFrame)
+            QScroller.grabGesture(scroll.viewport(),
+                                  QScroller.LeftMouseButtonGesture)
+            scroll.setWidget(self.pages[key])
+            self.stack.addWidget(scroll)
         side.addStretch()
         self.clock_label = QLabel("")
         self.clock_label.setObjectName("brand")
@@ -105,8 +111,34 @@ class MainWindow(QMainWindow):
         who.setAlignment(Qt.AlignCenter)
         side.addWidget(who)
 
-        layout.addWidget(sidebar)
-        layout.addWidget(self.stack, 1)
+        side_scroll = QScrollArea()
+        side_scroll.setWidgetResizable(True)
+        side_scroll.setFrameShape(QFrame.NoFrame)
+        side_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        QScroller.grabGesture(side_scroll.viewport(),
+                              QScroller.LeftMouseButtonGesture)
+        side_scroll.setWidget(sidebar)
+        layout.addWidget(side_scroll)
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        content_layout.setSpacing(0)
+        header = QFrame()
+        header.setObjectName("sidebar")
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(24, 10, 24, 10)
+        self.header_date = QLabel("")
+        self.header_date.setObjectName("brandSub")
+        self.header_date.setStyleSheet("font-size:17px;")
+        self.header_clock = QLabel("")
+        self.header_clock.setObjectName("brand")
+        self.header_clock.setStyleSheet("font-size:26px;")
+        header_layout.addWidget(self.header_date)
+        header_layout.addStretch()
+        header_layout.addWidget(self.header_clock)
+        content_layout.addWidget(header)
+        content_layout.addWidget(self.stack, 1)
+        layout.addWidget(content, 1)
         self.setCentralWidget(central)
         self.statusBar().showMessage(f"{APP_NAME} — {DESIGNER_NAME}")
         self._tick()
