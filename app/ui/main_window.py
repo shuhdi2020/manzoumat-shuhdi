@@ -110,7 +110,7 @@ class MainWindow(QMainWindow):
         side_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         QScroller.grabGesture(side_scroll.viewport(),
                               QScroller.LeftMouseButtonGesture)
-        side_scroll.setFixedWidth(245)
+        side_scroll.setFixedWidth(250)
         side_scroll.setWidget(sidebar)
         layout.addWidget(side_scroll)
         content = QWidget()
