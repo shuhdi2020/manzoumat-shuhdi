@@ -119,8 +119,13 @@ class MainWindow(QMainWindow):
         days = ["الاثنين", "الثلاثاء", "الأربعاء", "الخميس",
                 "الجمعة", "السبت", "الأحد"]
         now = datetime.datetime.now()
-        self.clock_label.setText(now.strftime("%I:%M:%S %p").replace("AM", "صباحاً").replace("PM", "مساءً"))
-        self.date_label.setText(f"{days[now.weekday()]} — {now.strftime('%Y-%m-%d')}")
+        clock = now.strftime("%I:%M:%S %p").replace("AM", "صباحاً").replace("PM", "مساءً")
+        date = f"{days[now.weekday()]} — {now.strftime('%Y-%m-%d')}"
+        self.clock_label.setText(clock)
+        self.date_label.setText(date)
+        if hasattr(self, "header_clock"):
+            self.header_clock.setText(clock)
+            self.header_date.setText(date)
 
     def show_page(self, key):
         for k, btn in self.nav_buttons.items():
