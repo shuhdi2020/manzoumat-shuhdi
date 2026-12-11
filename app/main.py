@@ -6,12 +6,32 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFormLayout, QLabel, QLineEdit,
-    QVBoxLayout,
+    QPushButton, QVBoxLayout, QWidget,
 )
+
+
+class EnterTraversal(QObject):
+    """Enter ينقل للخانة التالية في كل البرنامج، وفي آخر خانة ينفذ."""
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.KeyPress and event.key() in (
+                Qt.Key_Return, Qt.Key_Enter):
+            focus = QApplication.focusWidget()
+            if isinstance(focus, (QLineEdit, QComboBox)):
+                # خانة بحث نقطة البيع تنفذ الإضافة بنفسها
+                if focus.property("enter_executes"):
+                    return False
+                if not focus.focusNextChild():
+                    window = focus.window()
+                    for btn in window.findChildren(QPushButton):
+                        if btn.property("class") == "primary" and btn.isVisible():
+                            btn.click()
+                            break
+                return True
+        return False
 
 from app import db as dbmod
 from app import services as svc
@@ -125,6 +145,8 @@ def main():
     app = QApplication(sys.argv)
     app.setLayoutDirection(Qt.RightToLeft)
     apply_theme(app)
+    traversal = EnterTraversal(app)
+    app.installEventFilter(traversal)
     icon_path = os.path.join(os.path.dirname(__file__), "..", "assets", "shuhdi.ico")
     if os.path.exists(icon_path):
         app.setWindowIcon(QIcon(icon_path))

@@ -467,6 +467,7 @@ class PurchasesPage(QWidget):
         top = QHBoxLayout()
         self.search = QLineEdit()
         self.search.setPlaceholderText("باركود / كود / اسم الصنف…")
+        self.search.setProperty("enter_executes", True)
         self.search.returnPressed.connect(self.on_search)
         top.addWidget(self.search, 3)
         self.supplier = QComboBox()
