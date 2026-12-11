@@ -86,6 +86,7 @@ class MainWindow(QMainWindow):
             self.nav_buttons[key] = btn
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
             scroll.setFrameShape(QFrame.NoFrame)
             QScroller.grabGesture(scroll.viewport(),
                                   QScroller.LeftMouseButtonGesture)

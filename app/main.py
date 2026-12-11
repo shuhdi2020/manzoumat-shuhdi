@@ -142,6 +142,8 @@ class LoginDialog(QDialog):
 
 
 def main():
+    QApplication.setHighDpiScaleFactorRoundingPolicy(
+        Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
     app.setLayoutDirection(Qt.RightToLeft)
     apply_theme(app)
