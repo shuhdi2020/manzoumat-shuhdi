@@ -1,0 +1,68 @@
+# -*- coding: utf-8 -*-
+"""هوية منظومة شُهدي البصرية: كحلي فخم وذهبي، خط عربي كبير واضح."""
+from PySide6.QtGui import QFont
+from PySide6.QtWidgets import QApplication
+
+from ..config import COLORS as C
+
+QSS = f"""
+* {{ font-family: "Segoe UI", "Tahoma", sans-serif; font-size: 15px; color: {C['ink']}; }}
+QMainWindow, QDialog {{ background: {C['ivory']}; }}
+QWidget#sidebar {{ background: {C['navy_dark']}; }}
+QLabel#brand {{ color: {C['gold']}; font-size: 26px; font-weight: bold; }}
+QLabel#brandSub {{ color: {C['gold_light']}; font-size: 12px; }}
+QPushButton.nav {{
+    background: transparent; color: #D8DEEA; border: none; text-align: right;
+    padding: 12px 16px; font-size: 16px; border-radius: 10px;
+}}
+QPushButton.nav:hover {{ background: {C['navy_soft']}; color: white; }}
+QPushButton.nav:checked {{ background: {C['gold']}; color: {C['navy_dark']}; font-weight: bold; }}
+QLabel#pageTitle {{ font-size: 24px; font-weight: bold; color: {C['navy']}; }}
+QLabel.hint {{ color: {C['muted']}; font-size: 13px; }}
+QFrame.card {{
+    background: {C['white']}; border: 1px solid {C['line']}; border-radius: 14px;
+}}
+QLabel.cardTitle {{ color: {C['muted']}; font-size: 13px; }}
+QLabel.cardValue {{ font-size: 26px; font-weight: bold; color: {C['navy']}; }}
+QPushButton.primary {{
+    background: {C['gold']}; color: {C['navy_dark']}; font-weight: bold;
+    border: none; border-radius: 10px; padding: 10px 22px; font-size: 16px;
+}}
+QPushButton.primary:hover {{ background: {C['gold_light']}; }}
+QPushButton.ghost {{
+    background: {C['white']}; color: {C['navy']}; border: 1px solid {C['line']};
+    border-radius: 10px; padding: 10px 18px; font-size: 15px;
+}}
+QPushButton.ghost:hover {{ border-color: {C['gold']}; }}
+QPushButton.danger {{
+    background: {C['red']}; color: white; font-weight: bold;
+    border: none; border-radius: 10px; padding: 10px 18px;
+}}
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTextEdit {{
+    background: {C['white']}; border: 1px solid {C['line']}; border-radius: 9px;
+    padding: 8px 10px; font-size: 16px; selection-background-color: {C['gold']};
+}}
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
+    border: 2px solid {C['gold']};
+}}
+QTableWidget {{
+    background: {C['white']}; border: 1px solid {C['line']}; border-radius: 12px;
+    gridline-color: {C['line']}; font-size: 15px;
+}}
+QHeaderView::section {{
+    background: {C['navy']}; color: white; font-weight: bold;
+    padding: 8px; border: none; font-size: 14px;
+}}
+QTableWidget::item:selected {{ background: {C['gold_light']}; color: {C['navy_dark']}; }}
+QLabel.total {{ font-size: 30px; font-weight: bold; color: {C['navy']}; }}
+QLabel.ok {{ color: {C['green']}; font-weight: bold; }}
+QLabel.bad {{ color: {C['red']}; font-weight: bold; }}
+QLabel.warn {{ color: {C['amber']}; font-weight: bold; }}
+QStatusBar {{ background: {C['navy_dark']}; color: #D8DEEA; }}
+"""
+
+
+def apply_theme(app: QApplication):
+    app.setStyleSheet(QSS)
+    font = QFont("Segoe UI", 11)
+    app.setFont(font)

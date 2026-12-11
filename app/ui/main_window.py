@@ -1,0 +1,98 @@
+# -*- coding: utf-8 -*-
+"""النافذة الرئيسية — تنقّل جانبي بسيط، اسم المنظومة على كل الشاشات."""
+import datetime
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QHBoxLayout, QLabel, QMainWindow, QPushButton, QStackedWidget,
+    QVBoxLayout, QWidget,
+)
+
+from ..config import APP_NAME, DESIGNER_NAME
+from .pages import AboutPage, CashboxPage, DashboardPage, ItemsPage, PartiesPage
+from .pos import PosPage
+
+PAGES = [
+    ("لوحة المتابعة", "dashboard"),
+    ("نقطة البيع", "pos"),
+    ("ترجيع مبيعات", "returns"),
+    ("الأصناف", "items"),
+    ("العملاء والموردون", "parties"),
+    ("الصندوق وتسكير اليوم", "cashbox"),
+    ("حول المنظومة", "about"),
+]
+
+ROLES = {"manager": "مدير", "cashier": "كاشير",
+         "accountant": "محاسب", "store": "مخزن"}
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, con, user):
+        super().__init__()
+        self.con, self.user = con, user
+        self.setWindowTitle(APP_NAME)
+        self.resize(1280, 800)
+
+        central = QWidget()
+        layout = QHBoxLayout(central)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        sidebar = QWidget()
+        sidebar.setObjectName("sidebar")
+        sidebar.setFixedWidth(250)
+        side = QVBoxLayout(sidebar)
+        side.setContentsMargins(16, 20, 16, 16)
+        side.setSpacing(6)
+        brand = QLabel("شُهدي")
+        brand.setObjectName("brand")
+        brand.setAlignment(Qt.AlignCenter)
+        side.addWidget(brand)
+        sub = QLabel(APP_NAME)
+        sub.setObjectName("brandSub")
+        sub.setAlignment(Qt.AlignCenter)
+        side.addWidget(sub)
+        side.addSpacing(18)
+
+        self.stack = QStackedWidget()
+        self.pages = {
+            "dashboard": DashboardPage(con, user),
+            "pos": PosPage(con, user, "sale"),
+            "returns": PosPage(con, user, "return"),
+            "items": ItemsPage(con, user),
+            "parties": PartiesPage(con, user),
+            "cashbox": CashboxPage(con, user),
+            "about": AboutPage(con, user),
+        }
+        self.nav_buttons = {}
+        for label, key in PAGES:
+            btn = QPushButton(label)
+            btn.setProperty("class", "nav")
+            btn.setCheckable(True)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.clicked.connect(lambda _=False, k=key: self.show_page(k))
+            side.addWidget(btn)
+            self.nav_buttons[key] = btn
+            self.stack.addWidget(self.pages[key])
+        side.addStretch()
+        who = QLabel(f"{user['username']} — {ROLES.get(user['role'], user['role'])}")
+        who.setObjectName("brandSub")
+        who.setAlignment(Qt.AlignCenter)
+        side.addWidget(who)
+
+        layout.addWidget(sidebar)
+        layout.addWidget(self.stack, 1)
+        self.setCentralWidget(central)
+        now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+        self.statusBar().showMessage(f"{APP_NAME} — {DESIGNER_NAME} — {now}")
+        self.show_page("dashboard")
+
+    def show_page(self, key):
+        for k, btn in self.nav_buttons.items():
+            btn.setChecked(k == key)
+        page = self.pages[key]
+        self.stack.setCurrentWidget(page)
+        if hasattr(page, "refresh"):
+            page.refresh()
+        if hasattr(page, "refresh_parties"):
+            page.refresh_parties()
