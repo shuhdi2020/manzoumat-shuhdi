@@ -5,6 +5,7 @@ import os
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QPushButton,
     QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
     QVBoxLayout, QWidget,
 )
@@ -31,6 +32,10 @@ class DashboardPage(QWidget):
         for c in (self.c_sales, self.c_profit, self.c_cash, self.c_debt):
             cards.addWidget(c)
         root.addLayout(cards)
+        root.addWidget(QLabel("⚠ أصناف قربت تنتهي صلاحيتها (30 يوم)"))
+        self.expiry_table = W.make_table(
+            ["الصنف", "المخزون", "انتهاء الصلاحية", "المتبقي"], [300, 120, 160, 140])
+        root.addWidget(self.expiry_table)
         root.addWidget(QLabel("أصناف تحت حد الطلب"))
         self.low_table = W.make_table(["الصنف", "المخزون", "حد الطلب"], [300, 140, 140])
         root.addWidget(self.low_table)
@@ -61,6 +66,24 @@ class DashboardPage(QWidget):
         self.low_table.setRowCount(len(lows))
         for i, (name, stock, limit) in enumerate(lows):
             W.set_row(self.low_table, i, [name, fmt_qty(stock), fmt_qty(limit)])
+        import datetime as _dt
+        soon = []
+        for item in con.execute(
+                "SELECT * FROM items WHERE active=1 AND expiry_date IS NOT NULL"
+                " AND expiry_date<>'' ORDER BY expiry_date"):
+            try:
+                exp = _dt.date.fromisoformat(item["expiry_date"])
+            except ValueError:
+                continue
+            left = (exp - _dt.date.today()).days
+            if left <= 30:
+                stock = svc.item_stock(con, item["id"])
+                if stock > 0:
+                    soon.append((item["name"], stock, item["expiry_date"],
+                                 "منتهية!" if left < 0 else f"{left} يوم"))
+        self.expiry_table.setRowCount(len(soon))
+        for i, (name, stock, exp, left) in enumerate(soon):
+            W.set_row(self.expiry_table, i, [name, fmt_qty(stock), exp, left])
         problems = svc.integrity_check(con)
         if problems:
             self.alerts.setText("تنبيه سلامة: " + "، ".join(problems))
@@ -102,6 +125,9 @@ class ItemDialog(QDialog):
         form.addRow("سعر البيع جملة", self.wholesale1)
         form.addRow("رصيد أول المدة (كمية)", self.opening)
         form.addRow("حد الطلب", self.reorder)
+        self.expiry = QLineEdit()
+        self.expiry.setPlaceholderText("2026-12-31 (اختياري)")
+        form.addRow("انتهاء الصلاحية", self.expiry)
         btns = QHBoxLayout()
         save = W.primary_btn("حفظ الصنف")
         save.clicked.connect(self.save)
@@ -128,6 +154,7 @@ class ItemDialog(QDialog):
                 cost=W.read_money(self.cost), price_retail=W.read_money(self.retail),
                 price_wholesale1=W.read_money(self.wholesale1),
                 reorder_limit=W.read_qty(self.reorder),
+                expiry_date=self.expiry.text().strip() or None,
                 opening_qty=W.read_qty(self.opening), user_id=self.user["id"])
             self.con.commit()
         except (svc.BusinessError, ValueError) as exc:

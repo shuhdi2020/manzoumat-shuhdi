@@ -149,7 +149,7 @@ def _recompute_avg_cost(con, item_id, in_qty_milli, in_unit_cost):
 def add_item(con, code, name, group_id=None, warehouse_id=None, unit="قطعة",
              pack_qty=1000, cost=0, price_retail=0, price_wholesale1=0,
              price_wholesale2=0, reorder_limit=0, opening_qty=0,
-             is_service=0, user_id=None):
+             is_service=0, user_id=None, expiry_date=None):
     if not name.strip():
         raise BusinessError("اكتب اسم الصنف")
     if not code.strip():
@@ -157,11 +157,11 @@ def add_item(con, code, name, group_id=None, warehouse_id=None, unit="قطعة",
     try:
         cur = con.execute(
             "INSERT INTO items(code,name,group_id,warehouse_id,unit,pack_qty,cost_avg,"
-            "price_retail,price_wholesale1,price_wholesale2,reorder_limit,is_service)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            "price_retail,price_wholesale1,price_wholesale2,reorder_limit,is_service,"
+            "expiry_date) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (code.strip(), name.strip(), group_id, warehouse_id, unit, pack_qty,
              cost, price_retail, price_wholesale1, price_wholesale2,
-             reorder_limit, is_service),
+             reorder_limit, is_service, expiry_date),
         )
     except sqlite3.IntegrityError:
         existing = con.execute("SELECT id,name FROM items WHERE code=?",

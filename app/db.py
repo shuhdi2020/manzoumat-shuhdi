@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS items (
     price_wholesale1 INTEGER NOT NULL DEFAULT 0,
     price_wholesale2 INTEGER NOT NULL DEFAULT 0,
     reorder_limit INTEGER NOT NULL DEFAULT 0,     -- حد الطلب (ملي)
+    expiry_date TEXT,                              -- تاريخ انتهاء الصلاحية
     photo_path TEXT,
     is_service INTEGER NOT NULL DEFAULT 0,
     active INTEGER NOT NULL DEFAULT 1,
@@ -218,6 +219,9 @@ def connect(path: str = None) -> sqlite3.Connection:
 
 def init_db(con: sqlite3.Connection) -> None:
     con.executescript(SCHEMA)
+    cols = [r[1] for r in con.execute("PRAGMA table_info(items)")]
+    if "expiry_date" not in cols:
+        con.execute("ALTER TABLE items ADD COLUMN expiry_date TEXT")
     con.executescript(EXTRA_SCHEMA)
     for code, name, typ in CHART:
         con.execute(
