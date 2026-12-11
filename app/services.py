@@ -628,3 +628,250 @@ def delete_held(con, invoice_id, user_id=None):
     con.execute("DELETE FROM invoice_lines WHERE invoice_id=?", (invoice_id,))
     con.execute("DELETE FROM invoices WHERE id=? AND status='held'", (invoice_id,))
     audit(con, user_id, "حذف فاتورة معلقة", "invoice", invoice_id)
+
+
+# ---------------------------------------------------------------- المرحلة الثانية
+def post_purchase_return(con, lines, party_id=None, received_back=0,
+                         ref_invoice_id=None, user_id=None, notes=None,
+                         invoice_date=None):
+    """lines: [(item_id, qty_milli, unit_cost)]"""
+    if not lines:
+        raise BusinessError("فاتورة الترجيع فارغة")
+    invoice_date = invoice_date or today()
+    subtotal = sum(round(q * c / 1000) for _, q, c in lines)
+    if received_back > subtotal:
+        received_back = subtotal
+    remaining = subtotal - received_back
+    if remaining > 0 and not party_id:
+        raise BusinessError("الترجيع على الحساب يحتاج اختيار مورد")
+    number = next_invoice_number(con, "purchase_return")
+    cur = con.execute(
+        "INSERT INTO invoices(number,type,party_id,invoice_date,subtotal,total,paid,"
+        "cost_total,status,ref_invoice_id,notes,user_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        (number, "purchase_return", party_id, invoice_date, subtotal, subtotal,
+         received_back, subtotal, "posted", ref_invoice_id, notes, user_id))
+    inv_id = cur.lastrowid
+    for item_id, qty, unit_cost in lines:
+        item = con.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone()
+        if item_stock(con, item_id) < qty:
+            raise BusinessError(f"المخزون لا يكفي لترجيع «{item['name']}»")
+        con.execute(
+            "INSERT INTO invoice_lines(invoice_id,item_id,barcode,qty,unit_price,line_total,unit_cost,line_cost)"
+            " VALUES(?,?,?,?,?,?,?,?)",
+            (inv_id, item_id, item["code"], qty, unit_cost,
+             round(qty * unit_cost / 1000), unit_cost, round(qty * unit_cost / 1000)))
+        con.execute(
+            "INSERT INTO stock_moves(item_id,warehouse_id,qty_out,unit_cost,doc_type,doc_id,move_date,user_id)"
+            " VALUES(?,?,?,?,?,?,?,?)",
+            (item_id, item["warehouse_id"], qty, unit_cost,
+             "purchase_return", inv_id, invoice_date, user_id))
+    journal = []
+    if received_back:
+        journal.append(("1010", received_back, 0, None))
+    if remaining:
+        journal.append(("2010", remaining, 0, party_id))
+    journal.append(("1040", 0, subtotal, None))
+    post_journal(con, invoice_date, "purchase_return", inv_id,
+                 f"ترجيع مشتريات {number}", user_id, journal)
+    _cash_move(con, "in", received_back, "purchase_return", "purchase_return",
+               inv_id, user_id, move_date=invoice_date)
+    audit(con, user_id, "ترجيع مشتريات", "invoice", inv_id, number)
+    return inv_id, number
+
+
+def record_damaged(con, item_id, qty_milli, reason, user_id=None, move_date=None):
+    """عوادم: تالف أو منتهي الصلاحية — يخرج من المخزون بالتكلفة."""
+    if qty_milli <= 0:
+        raise BusinessError("اكتب كمية صحيحة")
+    if not (reason or "").strip():
+        raise BusinessError("اكتب سبب التلف/الانتهاء")
+    item = con.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone()
+    if item_stock(con, item_id) < qty_milli:
+        raise BusinessError(f"المخزون لا يكفي للصنف «{item['name']}»")
+    move_date = move_date or today()
+    value = round(qty_milli * item["cost_avg"] / 1000)
+    con.execute(
+        "INSERT INTO stock_moves(item_id,warehouse_id,qty_out,unit_cost,doc_type,doc_id,move_date,user_id)"
+        " VALUES(?,?,?,?,?,?,?,?)",
+        (item_id, item["warehouse_id"], qty_milli, item["cost_avg"],
+         "damaged", None, move_date, user_id))
+    post_journal(con, move_date, "damaged", item_id,
+                 f"عوادم {item['name']}: {reason.strip()}", user_id,
+                 [("5040", value, 0, None), ("1040", 0, value, None)])
+    audit(con, user_id, "عوادم", "item", item_id, reason.strip())
+    return value
+
+
+def stock_adjust(con, item_id, counted_qty_milli, reason, user_id=None):
+    """جرد: مطابقة المخزون للعد الفعلي مع سبب موثق."""
+    if not (reason or "").strip():
+        raise BusinessError("اكتب سبب التسوية")
+    item = con.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone()
+    current = item_stock(con, item_id)
+    diff = counted_qty_milli - current
+    if diff == 0:
+        return 0
+    value = round(abs(diff) * item["cost_avg"] / 1000)
+    if diff > 0:
+        con.execute(
+            "INSERT INTO stock_moves(item_id,warehouse_id,qty_in,unit_cost,doc_type,doc_id,move_date,user_id)"
+            " VALUES(?,?,?,?,?,?,?,?)",
+            (item_id, item["warehouse_id"], diff, item["cost_avg"],
+             "adjust", None, today(), user_id))
+        post_journal(con, today(), "stock_adjust", item_id,
+                     f"تسوية جرد زيادة {item['name']}: {reason.strip()}", user_id,
+                     [("1040", value, 0, None), ("4030", 0, value, None)])
+    else:
+        con.execute(
+            "INSERT INTO stock_moves(item_id,warehouse_id,qty_out,unit_cost,doc_type,doc_id,move_date,user_id)"
+            " VALUES(?,?,?,?,?,?,?,?)",
+            (item_id, item["warehouse_id"], -diff, item["cost_avg"],
+             "adjust", None, today(), user_id))
+        post_journal(con, today(), "stock_adjust", item_id,
+                     f"تسوية جرد عجز {item['name']}: {reason.strip()}", user_id,
+                     [("5040", value, 0, None), ("1040", 0, value, None)])
+    audit(con, user_id, "تسوية جرد", "item", item_id, reason.strip())
+    return diff
+
+
+def transfer_to_safe(con, amount, user_id=None, memo="تحويل للخزينة"):
+    if amount <= 0:
+        raise BusinessError("اكتب مبلغاً صحيحاً")
+    if cashbox_balance(con) < amount:
+        raise BusinessError("رصيد الصندوق لا يكفي")
+    post_journal(con, today(), "transfer", None, memo, user_id,
+                 [("1020", amount, 0, None), ("1010", 0, amount, None)])
+    _cash_move(con, "out", amount, "transfer", None, None, user_id, memo)
+    audit(con, user_id, "تحويل خزينة", None, None, memo)
+
+
+# ---------------------------------------------------------------- المرحلة الثالثة
+def account_balance(con, code):
+    return con.execute(
+        "SELECT COALESCE(SUM(l.debit-l.credit),0) FROM journal_lines l"
+        " JOIN accounts a ON a.id=l.account_id WHERE a.code=?", (code,)).fetchone()[0]
+
+
+def income_statement(con, date_from=None, date_to=None):
+    def total(code):
+        q = ("SELECT COALESCE(SUM(l.debit-l.credit),0) FROM journal_lines l"
+             " JOIN journal_entries e ON e.id=l.entry_id"
+             " JOIN accounts a ON a.id=l.account_id WHERE a.code=?")
+        params = [code]
+        if date_from:
+            q += " AND e.entry_date>=?"
+            params.append(date_from)
+        if date_to:
+            q += " AND e.entry_date<=?"
+            params.append(date_to)
+        return con.execute(q, params).fetchone()[0]
+    sales = -total("4010")
+    returns = total("4020")
+    net_sales = sales - returns
+    cogs = total("5010")
+    gross = net_sales - cogs
+    expenses = {code: total(code) for code in
+                ("5020", "5030", "5040", "5050", "5060", "5070")}
+    other_income = -total("4030") - total("4040")
+    net = gross - sum(expenses.values()) + other_income
+    return {"sales": sales, "returns": returns, "net_sales": net_sales,
+            "cogs": cogs, "gross": gross, "expenses": expenses,
+            "other_income": other_income, "net": net}
+
+
+def balance_sheet(con):
+    assets = {c: account_balance(con, c) for c in ("1010", "1020", "1030", "1040", "1050", "1060", "1070")}
+    liabilities = {"2010": -account_balance(con, "2010")}
+    equity = {"3010": -account_balance(con, "3010"),
+              "3020": -account_balance(con, "3020")}
+    retained = income_statement(con)["net"]
+    return {"assets": assets, "total_assets": sum(assets.values()),
+            "liabilities": liabilities,
+            "total_liabilities": sum(liabilities.values()),
+            "equity": equity, "retained": retained,
+            "total_equity": sum(equity.values()) + retained}
+
+
+def sales_report(con, date_from, date_to):
+    return con.execute(
+        "SELECT invoice_date, COUNT(*) AS n, SUM(total) AS total, SUM(profit) AS profit"
+        " FROM invoices WHERE type='sale' AND status='posted'"
+        " AND invoice_date BETWEEN ? AND ? GROUP BY invoice_date ORDER BY invoice_date",
+        (date_from, date_to)).fetchall()
+
+
+def item_profit_report(con, date_from, date_to):
+    return con.execute(
+        "SELECT i.name, SUM(l.qty) AS qty, SUM(l.line_total) AS sales,"
+        " SUM(l.line_cost) AS cost FROM invoice_lines l"
+        " JOIN invoices inv ON inv.id=l.invoice_id JOIN items i ON i.id=l.item_id"
+        " WHERE inv.type='sale' AND inv.status='posted'"
+        " AND inv.invoice_date BETWEEN ? AND ? GROUP BY i.id ORDER BY sales DESC",
+        (date_from, date_to)).fetchall()
+
+
+def debtors_report(con):
+    rows = []
+    for p in con.execute("SELECT * FROM parties WHERE active=1 ORDER BY name"):
+        bal = party_balance(con, p["id"])
+        if bal != 0:
+            rows.append((p["name"], p["kind"], bal))
+    return rows
+
+
+def add_fixed_asset(con, name, cost, life_months=60, salvage=0, user_id=None,
+                    purchase_date=None):
+    if not name.strip() or cost <= 0:
+        raise BusinessError("اكتب اسم الأصل وتكلفته")
+    purchase_date = purchase_date or today()
+    cur = con.execute(
+        "INSERT INTO fixed_assets(name,cost,purchase_date,life_months,salvage)"
+        " VALUES(?,?,?,?,?)", (name.strip(), cost, purchase_date, life_months, salvage))
+    asset_id = cur.lastrowid
+    post_journal(con, purchase_date, "fixed_asset", asset_id,
+                 f"شراء أصل: {name}", user_id,
+                 [("1060", cost, 0, None), ("1010", 0, cost, None)])
+    _cash_move(con, "out", cost, "fixed_asset", "asset", asset_id, user_id, name,
+               purchase_date)
+    audit(con, user_id, "أصل ثابت", "asset", asset_id, name)
+    return asset_id
+
+
+def monthly_depreciation(con, user_id=None):
+    """إهلاك شهري بالقسط الثابت لكل الأصول النشطة."""
+    total = 0
+    for a in con.execute("SELECT * FROM fixed_assets WHERE active=1"):
+        monthly = round((a["cost"] - a["salvage"]) / max(a["life_months"], 1))
+        total += monthly
+    if total:
+        post_journal(con, today(), "depreciation", None, "إهلاك شهري", user_id,
+                     [("5070", total, 0, None), ("1070", 0, total, None)])
+        audit(con, user_id, "إهلاك شهري", None, None, str(total))
+    return total
+
+
+def run_payroll(con, period, user_id=None):
+    employees = con.execute(
+        "SELECT * FROM employees WHERE active=1 AND salary>0").fetchall()
+    if not employees:
+        raise BusinessError("لا يوجد موظفون برواتب")
+    if con.execute("SELECT 1 FROM payroll_runs WHERE period=?", (period,)).fetchone():
+        raise BusinessError(f"مرتبات {period} صُرفت أصلاً")
+    total = sum(e["salary"] for e in employees)
+    cur = con.execute(
+        "INSERT INTO payroll_runs(period,total,run_date,user_id) VALUES(?,?,?,?)",
+        (period, total, today(), user_id))
+    post_journal(con, today(), "payroll", cur.lastrowid,
+                 f"مرتبات {period}", user_id,
+                 [("5060", total, 0, None), ("1010", 0, total, None)])
+    _cash_move(con, "out", total, "payroll", "payroll", cur.lastrowid, user_id,
+               f"مرتبات {period}")
+    audit(con, user_id, "صرف مرتبات", "payroll", cur.lastrowid, period)
+    return total
+
+
+def close_period(con, close_date, user_id=None):
+    """إغلاق فترة: يمنع أي ترحيل بتاريخ قبل الإغلاق."""
+    con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('period_closed_until',?)",
+                (close_date,))
+    audit(con, user_id, "إغلاق فترة", None, None, close_date)

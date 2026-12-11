@@ -181,6 +181,8 @@ CHART = [
     ("1030", "المصرف", "asset"),
     ("1040", "المخزون", "asset"),
     ("1050", "ذمم العملاء", "asset"),
+    ("1060", "أصول ثابتة", "asset"),
+    ("1070", "مجمع إهلاك الأصول", "asset"),
     ("2010", "ذمم الموردين", "liability"),
     ("3010", "رأس المال", "equity"),
     ("3020", "أرصدة افتتاحية", "equity"),
@@ -216,6 +218,7 @@ def connect(path: str = None) -> sqlite3.Connection:
 
 def init_db(con: sqlite3.Connection) -> None:
     con.executescript(SCHEMA)
+    con.executescript(EXTRA_SCHEMA)
     for code, name, typ in CHART:
         con.execute(
             "INSERT OR IGNORE INTO accounts(code,name,type) VALUES(?,?,?)",
@@ -245,3 +248,28 @@ def hash_password(password: str, salt: str = None):
 def verify_password(password: str, stored_hash: str, salt: str) -> bool:
     digest, _ = hash_password(password, salt)
     return secrets.compare_digest(digest, stored_hash)
+
+EXTRA_SCHEMA = """
+CREATE TABLE IF NOT EXISTS fixed_assets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    cost INTEGER NOT NULL,
+    purchase_date TEXT NOT NULL,
+    life_months INTEGER NOT NULL DEFAULT 60,
+    salvage INTEGER NOT NULL DEFAULT 0,
+    active INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS employees (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    salary INTEGER NOT NULL DEFAULT 0,
+    active INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS payroll_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    period TEXT NOT NULL,
+    total INTEGER NOT NULL,
+    run_date TEXT NOT NULL,
+    user_id INTEGER
+);
+"""

@@ -127,3 +127,51 @@ class CoreTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class Phase2Phase3Test(CoreTest):
+    def test_purchases_expenses_reports(self):
+        con, uid = self.con, self.uid
+        svc.record_revenue(con, M(100000), "رأس مال", user_id=uid)
+        supp = svc.add_party(con, "مورد", kind="supplier", user_id=uid)
+        item = svc.add_item(con, "5001", "زيت", cost=M(100), price_retail=M(150),
+                            user_id=uid)
+        svc.post_purchase(con, [(item, 100_000, M(100))], party_id=supp,
+                          paid=M(4000), user_id=uid)
+        self.assertEqual(svc.party_balance(con, supp), M(-6000))
+        svc.post_purchase_return(con, [(item, 10_000, M(100))], party_id=supp,
+                                 user_id=uid)
+        self.assertEqual(svc.party_balance(con, supp), M(-5000))
+        self.assertEqual(svc.item_stock(con, item), 90_000)
+        svc.record_damaged(con, item, 5_000, "انتهت الصلاحية", user_id=uid)
+        self.assertEqual(svc.item_stock(con, item), 85_000)
+        svc.stock_adjust(con, item, 80_000, "جرد شهري", user_id=uid)
+        self.assertEqual(svc.item_stock(con, item), 80_000)
+        svc.post_sale(con, [(item, 20_000, M(150))], paid=M(3000), user_id=uid)
+        svc.record_expense(con, M(500), "إيجار", user_id=uid)
+        inc = svc.income_statement(con)
+        self.assertEqual(inc["net_sales"], M(3000))
+        self.assertEqual(inc["cogs"], M(2000))
+        bs = svc.balance_sheet(con)
+        self.assertEqual(bs["total_assets"],
+                         bs["total_liabilities"] + bs["total_equity"])
+        rows = svc.trial_balance(con)
+        self.assertEqual(sum(r["d"] for r in rows), sum(r["c"] for r in rows))
+        self.assertEqual(svc.integrity_check(con), [])
+        con.commit()
+
+    def test_assets_payroll(self):
+        con, uid = self.con, self.uid
+        svc.record_revenue(con, M(50000), "رأس مال", user_id=uid)
+        svc.add_fixed_asset(con, "ثلاجة عرض", M(12000), life_months=60, user_id=uid)
+        dep = svc.monthly_depreciation(con, user_id=uid)
+        self.assertEqual(dep, M(200))
+        con.execute("INSERT INTO employees(name,salary) VALUES('عامل',?)", (M(3000),))
+        total = svc.run_payroll(con, "2026-12", user_id=uid)
+        self.assertEqual(total, M(3000))
+        with self.assertRaises(svc.BusinessError):
+            svc.run_payroll(con, "2026-12", user_id=uid)
+        bs = svc.balance_sheet(con)
+        self.assertEqual(bs["total_assets"],
+                         bs["total_liabilities"] + bs["total_equity"])
+        con.commit()

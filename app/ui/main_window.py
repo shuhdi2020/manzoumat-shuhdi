@@ -9,7 +9,8 @@ from PySide6.QtWidgets import (
 )
 
 from ..config import APP_NAME, DESIGNER_NAME
-from .pages import AboutPage, CashboxPage, DashboardPage, ItemsPage, PartiesPage
+from .pages import (AboutPage, CashboxPage, DashboardPage, ExpensesPage, ItemsPage,
+                    PartiesPage, PurchasesPage, ReportsPage, SettingsPage)
 from .pos import PosPage
 
 PAGES = [
@@ -18,7 +19,11 @@ PAGES = [
     ("ترجيع مبيعات", "returns"),
     ("الأصناف", "items"),
     ("العملاء والموردون", "parties"),
+    ("المشتريات", "purchases"),
+    ("المصروفات والإيرادات", "expenses"),
     ("الصندوق وتسكير اليوم", "cashbox"),
+    ("التقارير", "reports"),
+    ("الإعدادات والمستخدمون", "settings"),
     ("حول المنظومة", "about"),
 ]
 
@@ -61,7 +66,11 @@ class MainWindow(QMainWindow):
             "returns": PosPage(con, user, "return"),
             "items": ItemsPage(con, user),
             "parties": PartiesPage(con, user),
+            "purchases": PurchasesPage(con, user),
+            "expenses": ExpensesPage(con, user),
             "cashbox": CashboxPage(con, user),
+            "reports": ReportsPage(con, user),
+            "settings": SettingsPage(con, user),
             "about": AboutPage(con, user),
         }
         self.nav_buttons = {}
@@ -96,3 +105,5 @@ class MainWindow(QMainWindow):
             page.refresh()
         if hasattr(page, "refresh_parties"):
             page.refresh_parties()
+        if hasattr(page, "refresh_suppliers"):
+            page.refresh_suppliers()

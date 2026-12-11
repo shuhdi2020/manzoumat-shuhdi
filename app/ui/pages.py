@@ -452,3 +452,390 @@ class AboutPage(QWidget):
         info.setAlignment(Qt.AlignCenter)
         root.addWidget(info)
         root.addStretch()
+
+
+class PurchasesPage(QWidget):
+    """مشتريات وترجيعها — إنشاء صنف من كود مجهول أثناء الشراء."""
+    def __init__(self, con, user):
+        super().__init__()
+        self.con, self.user = con, user
+        self.lines = []
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 16, 20, 16)
+        root.setSpacing(12)
+        root.addLayout(W.title("المشتريات", "امسح الباركود أو ابحث — الكود المجهول ينشئ صنفاً جديداً"))
+        top = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("باركود / كود / اسم الصنف…")
+        self.search.returnPressed.connect(self.on_search)
+        top.addWidget(self.search, 3)
+        self.supplier = QComboBox()
+        top.addWidget(self.supplier, 2)
+        self.mode = QComboBox()
+        self.mode.addItem("فاتورة شراء", "purchase")
+        self.mode.addItem("ترجيع مشتريات", "purchase_return")
+        top.addWidget(self.mode)
+        root.addLayout(top)
+        body = QHBoxLayout()
+        self.table = W.make_table(["الصنف", "الكمية", "تكلفة الوحدة", "القيمة", ""],
+                                  [260, 110, 140, 130, 60])
+        self.table.cellClicked.connect(
+            lambda r, c: (self.lines.pop(r), self.refresh_table()) if c == 4 and r < len(self.lines) else None)
+        body.addWidget(self.table, 3)
+        side = QVBoxLayout()
+        side.setSpacing(10)
+        self.total_label = QLabel("0")
+        self.total_label.setProperty("class", "total")
+        self.total_label.setAlignment(Qt.AlignCenter)
+        side.addWidget(QLabel("الإجمالي"))
+        side.addWidget(self.total_label)
+        side.addWidget(QLabel("مصروفات على الشراء (نقل وغيره)"))
+        self.extra = W.money_input()
+        side.addWidget(self.extra)
+        side.addWidget(QLabel("المدفوع"))
+        self.paid = W.money_input()
+        side.addWidget(self.paid)
+        post = W.primary_btn("ترحيل")
+        post.clicked.connect(self.post)
+        side.addWidget(post)
+        clear = W.ghost_btn("مسح الكل")
+        clear.clicked.connect(self.clear)
+        side.addWidget(clear)
+        side.addStretch()
+        body.addLayout(side, 1)
+        root.addLayout(body)
+        self.refresh_suppliers()
+
+    def refresh_suppliers(self):
+        self.supplier.clear()
+        self.supplier.addItem("بدون مورد (نقدي)", None)
+        for r in self.con.execute(
+                "SELECT id,name FROM parties WHERE active=1 AND kind IN ('supplier','both')"
+                " ORDER BY name"):
+            self.supplier.addItem(r["name"], r["id"])
+
+    def on_search(self):
+        text = self.search.text().strip()
+        if not text:
+            return
+        found = svc.find_by_barcode(self.con, text)
+        if found:
+            item = found[0]
+            self.ask_qty_cost(item)
+            self.search.clear()
+            return
+        rows = self.con.execute(
+            "SELECT * FROM items WHERE active=1 AND name LIKE ? LIMIT 1",
+            (f"%{text}%",)).fetchone()
+        if rows:
+            self.ask_qty_cost(rows)
+            self.search.clear()
+            return
+        if W.confirm(self, f"الكود «{text}» غير موجود. تنشئ صنفاً جديداً بهذا الكود؟"):
+            dlg = ItemDialog(self.con, self.user, self)
+            dlg.code.setText(text)
+            if dlg.exec():
+                item = self.con.execute("SELECT * FROM items WHERE code=?",
+                                        (text,)).fetchone()
+                if item:
+                    self.ask_qty_cost(item)
+        self.search.clear()
+
+    def ask_qty_cost(self, item):
+        dlg = QDialog(self)
+        dlg.setWindowTitle(item["name"])
+        form = QFormLayout(dlg)
+        qty = W.money_input("1")
+        cost = W.money_input()
+        cost.setText(str(item["cost_avg"] // 1000) if item["cost_avg"] else "")
+        form.addRow("الكمية", qty)
+        form.addRow("تكلفة الوحدة", cost)
+        save = W.primary_btn("إضافة")
+        form.addRow(save)
+
+        def do():
+            try:
+                q, c = W.read_qty(qty), W.read_money(cost)
+            except ValueError:
+                W.show_error(dlg, "أرقام غير صحيحة")
+                return
+            self.lines.append({"item_id": item["id"], "name": item["name"],
+                               "qty": q, "unit_cost": c})
+            self.refresh_table()
+            dlg.accept()
+        save.clicked.connect(do)
+        dlg.exec()
+
+    def refresh_table(self):
+        self.table.setRowCount(len(self.lines))
+        total = 0
+        for i, l in enumerate(self.lines):
+            value = round(l["qty"] * l["unit_cost"] / 1000)
+            total += value
+            W.set_row(self.table, i, [l["name"], fmt_qty(l["qty"]),
+                                      fmt_money(l["unit_cost"]), fmt_money(value), "✗"])
+        self.total_label.setText(fmt_money(total))
+
+    def clear(self):
+        self.lines = []
+        self.paid.clear()
+        self.extra.clear()
+        self.refresh_table()
+
+    def post(self):
+        if not self.lines:
+            W.show_error(self, "الفاتورة فارغة")
+            return
+        try:
+            paid = W.read_money(self.paid)
+            lines = [(l["item_id"], l["qty"], l["unit_cost"]) for l in self.lines]
+            if self.mode.currentData() == "purchase":
+                _, number = svc.post_purchase(
+                    self.con, lines, party_id=self.supplier.currentData(), paid=paid,
+                    extra_cost=W.read_money(self.extra), user_id=self.user["id"])
+            else:
+                _, number = svc.post_purchase_return(
+                    self.con, lines, party_id=self.supplier.currentData(),
+                    received_back=paid, user_id=self.user["id"])
+            self.con.commit()
+        except (svc.BusinessError, ValueError) as exc:
+            self.con.rollback()
+            W.show_error(self, str(exc))
+            return
+        W.show_info(self, f"تم الترحيل — {number}")
+        self.clear()
+
+
+class ExpensesPage(QWidget):
+    def __init__(self, con, user):
+        super().__init__()
+        self.con, self.user = con, user
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 16, 20, 16)
+        root.setSpacing(12)
+        root.addLayout(W.title("المصروفات والإيرادات"))
+        form = QFormLayout()
+        self.kind = QComboBox()
+        self.kind.addItem("مصروف", "expense")
+        self.kind.addItem("إيراد آخر", "revenue")
+        self.amount = W.money_input()
+        self.memo = QLineEdit()
+        self.memo.setPlaceholderText("إيجار، كهرباء، نقل…")
+        form.addRow("النوع", self.kind)
+        form.addRow("المبلغ", self.amount)
+        form.addRow("البيان", self.memo)
+        root.addLayout(form)
+        save = W.primary_btn("تسجيل")
+        save.clicked.connect(self.save)
+        root.addWidget(save)
+        root.addWidget(QLabel("حركات الصندوق اليوم"))
+        self.table = W.make_table(["النوع", "المبلغ", "البيان"], [220, 160, 340])
+        root.addWidget(self.table)
+
+    def save(self):
+        try:
+            amount = W.read_money(self.amount)
+            if self.kind.currentData() == "expense":
+                svc.record_expense(self.con, amount, self.memo.text() or "مصروف",
+                                   user_id=self.user["id"])
+            else:
+                svc.record_revenue(self.con, amount, self.memo.text() or "إيراد",
+                                   user_id=self.user["id"])
+            self.con.commit()
+        except (svc.BusinessError, ValueError) as exc:
+            self.con.rollback()
+            W.show_error(self, str(exc))
+            return
+        self.amount.clear()
+        self.memo.clear()
+        self.refresh()
+
+    def refresh(self):
+        rows = self.con.execute(
+            "SELECT * FROM cash_moves WHERE move_date=? ORDER BY id DESC",
+            (svc.today(),)).fetchall()
+        self.table.setRowCount(len(rows))
+        for i, r in enumerate(rows):
+            sign = "+" if r["direction"] == "in" else "−"
+            W.set_row(self.table, i, [r["kind"], f"{sign} {fmt_money(r['amount'])}",
+                                      r["notes"] or "—"])
+
+
+class ReportsPage(QWidget):
+    def __init__(self, con, user):
+        super().__init__()
+        self.con, self.user = con, user
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 16, 20, 16)
+        root.setSpacing(12)
+        root.addLayout(W.title("التقارير", "أرقام من القيود مباشرة — لا تحديث يدوي"))
+        top = QHBoxLayout()
+        self.report = QComboBox()
+        for label, key in [("مبيعات الفترة", "sales"), ("ربح الأصناف", "items"),
+                           ("الديون", "debts"), ("ميزان المراجعة", "trial"),
+                           ("قائمة الدخل", "income"), ("الميزانية", "balance")]:
+            self.report.addItem(label, key)
+        top.addWidget(self.report, 2)
+        self.date_from = QLineEdit(svc.today()[:8] + "01")
+        self.date_to = QLineEdit(svc.today())
+        top.addWidget(QLabel("من"))
+        top.addWidget(self.date_from)
+        top.addWidget(QLabel("إلى"))
+        top.addWidget(self.date_to)
+        show = W.primary_btn("عرض")
+        show.clicked.connect(self.refresh)
+        top.addWidget(show)
+        root.addLayout(top)
+        self.table = W.make_table(["", "", "", ""], [320, 180, 180, 180])
+        root.addWidget(self.table)
+
+    def _fill(self, headers, rows):
+        self.table.setColumnCount(len(headers))
+        self.table.setHorizontalHeaderLabels(headers)
+        self.table.setRowCount(len(rows))
+        for i, row in enumerate(rows):
+            W.set_row(self.table, i, row)
+
+    def refresh(self):
+        con, key = self.con, self.report.currentData()
+        dfrom, dto = self.date_from.text().strip(), self.date_to.text().strip()
+        if key == "sales":
+            rows = [(r["invoice_date"], r["n"], fmt_money(r["total"]),
+                     fmt_money(r["profit"]))
+                    for r in svc.sales_report(con, dfrom, dto)]
+            self._fill(["التاريخ", "عدد الفواتير", "المبيعات", "الربح"], rows)
+        elif key == "items":
+            rows = [(r["name"], fmt_qty(r["qty"]), fmt_money(r["sales"]),
+                     fmt_money(r["sales"] - r["cost"]))
+                    for r in svc.item_profit_report(con, dfrom, dto)]
+            self._fill(["الصنف", "الكمية المباعة", "المبيعات", "الربح"], rows)
+        elif key == "debts":
+            kinds = {"customer": "عميل", "supplier": "مورد", "both": "عميل ومورد"}
+            rows = [(name, kinds.get(kind, kind), W.balance_words(bal))
+                    for name, kind, bal in svc.debtors_report(con)]
+            self._fill(["الاسم", "النوع", "الرصيد"], rows)
+        elif key == "trial":
+            rows = [(r["code"], r["name"], fmt_money(r["d"]), fmt_money(r["c"]))
+                    for r in svc.trial_balance(con) if r["d"] or r["c"]]
+            self._fill(["الكود", "الحساب", "مدين", "دائن"], rows)
+        elif key == "income":
+            inc = svc.income_statement(con, dfrom, dto)
+            names = {"5020": "المصروفات", "5030": "خصم مسموح به",
+                     "5040": "تالف ومنتهي", "5050": "فروقات الصندوق",
+                     "5060": "المرتبات", "5070": "الإهلاك"}
+            rows = [("المبيعات", fmt_money(inc["sales"])),
+                    ("مردودات المبيعات", fmt_money(inc["returns"])),
+                    ("صافي المبيعات", fmt_money(inc["net_sales"])),
+                    ("تكلفة البضاعة المباعة", fmt_money(inc["cogs"])),
+                    ("مجمل الربح", fmt_money(inc["gross"]))]
+            rows += [(names[c], fmt_money(v)) for c, v in inc["expenses"].items() if v]
+            rows += [("إيرادات أخرى", fmt_money(inc["other_income"])),
+                     ("صافي الربح", fmt_money(inc["net"]))]
+            self._fill(["البند", "المبلغ"], rows)
+        elif key == "balance":
+            bs = svc.balance_sheet(con)
+            names = {"1010": "الصندوق", "1020": "الخزينة", "1030": "المصرف",
+                     "1040": "المخزون", "1050": "ذمم العملاء",
+                     "1060": "أصول ثابتة", "1070": "مجمع الإهلاك"}
+            rows = [(names[c], fmt_money(v)) for c, v in bs["assets"].items() if v]
+            rows.append(("إجمالي الأصول", fmt_money(bs["total_assets"])))
+            rows.append(("ذمم الموردين", fmt_money(bs["total_liabilities"])))
+            rows.append(("رأس المال والأرصدة الافتتاحية",
+                         fmt_money(sum(bs["equity"].values()))))
+            rows.append(("أرباح متراكمة", fmt_money(bs["retained"])))
+            rows.append(("إجمالي الالتزامات وحقوق الملكية",
+                         fmt_money(bs["total_liabilities"] + bs["total_equity"])))
+            self._fill(["البند", "المبلغ"], rows)
+
+
+class SettingsPage(QWidget):
+    def __init__(self, con, user):
+        super().__init__()
+        self.con, self.user = con, user
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 16, 20, 16)
+        root.setSpacing(12)
+        root.addLayout(W.title("الإعدادات والمستخدمون"))
+        form = QFormLayout()
+        self.shop = QLineEdit(self._get("shop_name"))
+        self.currency = QComboBox()
+        self.currency.addItems(["جنيه سوداني", "ريال سعودي", "درهم إماراتي",
+                                "جنيه مصري", "دينار ليبي", "دولار"])
+        self.currency.setCurrentText(self._get("currency"))
+        self.decimals = QComboBox()
+        self.decimals.addItem("بدون كسور", "0")
+        self.decimals.addItem("خانتان", "2")
+        self.decimals.addItem("ثلاث خانات", "3")
+        form.addRow("اسم المحل", self.shop)
+        form.addRow("العملة", self.currency)
+        form.addRow("الكسور", self.decimals)
+        root.addLayout(form)
+        save = W.primary_btn("حفظ الإعدادات")
+        save.clicked.connect(self.save_settings)
+        root.addWidget(save)
+        root.addWidget(QLabel("المستخدمون"))
+        self.users_table = W.make_table(["المستخدم", "الدور"], [300, 200])
+        root.addWidget(self.users_table)
+        uform = QFormLayout()
+        self.new_user = QLineEdit()
+        self.new_pass = QLineEdit()
+        self.new_pass.setEchoMode(QLineEdit.Password)
+        self.new_role = QComboBox()
+        for label, key in [("مدير", "manager"), ("كاشير", "cashier"),
+                           ("محاسب", "accountant"), ("مخزن", "store")]:
+            self.new_role.addItem(label, key)
+        uform.addRow("اسم مستخدم جديد", self.new_user)
+        uform.addRow("كلمة السر", self.new_pass)
+        uform.addRow("الدور", self.new_role)
+        root.addLayout(uform)
+        add = W.ghost_btn("إضافة مستخدم")
+        add.clicked.connect(self.add_user)
+        root.addWidget(add)
+        backup = W.ghost_btn("نسخ احتياطي الآن")
+        backup.clicked.connect(self.backup_now)
+        root.addWidget(backup)
+        root.addStretch()
+
+    def _get(self, key):
+        row = self.con.execute("SELECT value FROM settings WHERE key=?",
+                               (key,)).fetchone()
+        return row[0] if row else ""
+
+    def save_settings(self):
+        for key, value in [("shop_name", self.shop.text().strip()),
+                           ("currency", self.currency.currentText()),
+                           ("decimals", self.decimals.currentData())]:
+            self.con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)",
+                             (key, value))
+        self.con.commit()
+        W.show_info(self, "حُفظت الإعدادات")
+
+    def add_user(self):
+        try:
+            svc.create_user(self.con, self.new_user.text(), self.new_pass.text(),
+                            self.new_role.currentData())
+            self.con.commit()
+        except svc.BusinessError as exc:
+            self.con.rollback()
+            W.show_error(self, str(exc))
+            return
+        self.new_user.clear()
+        self.new_pass.clear()
+        self.refresh()
+
+    def backup_now(self):
+        import datetime
+        from .. import db as dbmod
+        folder = os.path.join(os.path.dirname(dbmod.default_db_path()), "backups")
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        path = svc.backup_db(self.con, os.path.join(folder, f"backup-{stamp}.db"))
+        W.show_info(self, f"تم النسخ الاحتياطي:\n{path}")
+
+    def refresh(self):
+        roles = {"manager": "مدير", "cashier": "كاشير",
+                 "accountant": "محاسب", "store": "مخزن"}
+        rows = self.con.execute(
+            "SELECT username,role FROM users WHERE active=1 ORDER BY username").fetchall()
+        self.users_table.setRowCount(len(rows))
+        for i, r in enumerate(rows):
+            W.set_row(self.users_table, i, [r["username"], roles.get(r["role"], r["role"])])
