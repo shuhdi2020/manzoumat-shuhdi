@@ -2,7 +2,7 @@
 """النافذة الرئيسية — تنقّل جانبي بسيط، اسم المنظومة على كل الشاشات."""
 import datetime
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QMainWindow, QPushButton, QStackedWidget,
     QVBoxLayout, QWidget,
@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
 from ..config import APP_NAME, DESIGNER_NAME
 from .pages import (AboutPage, CashboxPage, DashboardPage, ExpensesPage, ItemsPage,
                     PartiesPage, PurchasesPage, ReportsPage, SettingsPage)
+from .calculator import CalculatorDialog
 from .pos import PosPage
 
 PAGES = [
@@ -84,6 +85,20 @@ class MainWindow(QMainWindow):
             self.nav_buttons[key] = btn
             self.stack.addWidget(self.pages[key])
         side.addStretch()
+        self.clock_label = QLabel("")
+        self.clock_label.setObjectName("brand")
+        self.clock_label.setAlignment(Qt.AlignCenter)
+        side.addWidget(self.clock_label)
+        self.date_label = QLabel("")
+        self.date_label.setObjectName("brandSub")
+        self.date_label.setAlignment(Qt.AlignCenter)
+        side.addWidget(self.date_label)
+        calc_btn = QPushButton("🧮  الحاسبة")
+        calc_btn.setProperty("class", "nav")
+        calc_btn.setCursor(Qt.PointingHandCursor)
+        calc_btn.clicked.connect(lambda: CalculatorDialog(self).exec())
+        side.addWidget(calc_btn)
+        side.addSpacing(10)
         who = QLabel(f"{user['username']} — {ROLES.get(user['role'], user['role'])}")
         who.setObjectName("brandSub")
         who.setAlignment(Qt.AlignCenter)
@@ -92,9 +107,19 @@ class MainWindow(QMainWindow):
         layout.addWidget(sidebar)
         layout.addWidget(self.stack, 1)
         self.setCentralWidget(central)
-        now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
-        self.statusBar().showMessage(f"{APP_NAME} — {DESIGNER_NAME} — {now}")
+        self.statusBar().showMessage(f"{APP_NAME} — {DESIGNER_NAME}")
+        self._tick()
+        timer = QTimer(self)
+        timer.timeout.connect(self._tick)
+        timer.start(1000)
         self.show_page("dashboard")
+
+    def _tick(self):
+        days = ["الاثنين", "الثلاثاء", "الأربعاء", "الخميس",
+                "الجمعة", "السبت", "الأحد"]
+        now = datetime.datetime.now()
+        self.clock_label.setText(now.strftime("%I:%M:%S %p").replace("AM", "صباحاً").replace("PM", "مساءً"))
+        self.date_label.setText(f"{days[now.weekday()]} — {now.strftime('%Y-%m-%d')}")
 
     def show_page(self, key):
         for k, btn in self.nav_buttons.items():
