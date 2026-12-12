@@ -39,6 +39,27 @@ class PosPage(QWidget):
         self.party_combo = QComboBox()
         top.addWidget(self.party_combo, 2)
         root.addLayout(top)
+        # شريط الإجراءات فوق جدول الفاتورة دائماً — قاعدة دائمة
+        actions = QHBoxLayout()
+        actions.setSpacing(10)
+        actions.addStretch()
+        self.post_btn = W.primary_btn("ترحيل الفاتورة" if self.mode == "sale"
+                                      else "ترحيل الترجيع")
+        if is_return:
+            self.post_btn.setProperty("class", "returnPrimary")
+        self.post_btn.clicked.connect(self.post)
+        actions.addWidget(self.post_btn)
+        if self.mode == "sale":
+            hold_btn = W.ghost_btn("تعليق الفاتورة")
+            hold_btn.clicked.connect(self.hold)
+            actions.addWidget(hold_btn)
+            recall_btn = W.utility_btn("استرجاع معلقة")
+            recall_btn.clicked.connect(self.recall)
+            actions.addWidget(recall_btn)
+        clear_btn = W.ghost_btn("مسح الكل")
+        clear_btn.clicked.connect(self.clear)
+        actions.addWidget(clear_btn)
+        root.addLayout(actions)
 
         self.suggestions = QListWidget()
         self.suggestions.setMaximumHeight(110)
@@ -87,22 +108,6 @@ class PosPage(QWidget):
         self.remaining_label = QLabel("")
         self.remaining_label.setAlignment(Qt.AlignCenter)
         side.addWidget(self.remaining_label)
-        self.post_btn = W.primary_btn("ترحيل الفاتورة" if self.mode == "sale"
-                                      else "ترحيل الترجيع")
-        if is_return:
-            self.post_btn.setProperty("class", "returnPrimary")
-        self.post_btn.clicked.connect(self.post)
-        side.addWidget(self.post_btn)
-        if self.mode == "sale":
-            hold_btn = W.ghost_btn("تعليق الفاتورة")
-            hold_btn.clicked.connect(self.hold)
-            side.addWidget(hold_btn)
-            recall_btn = W.utility_btn("استرجاع معلقة")
-            recall_btn.clicked.connect(self.recall)
-            side.addWidget(recall_btn)
-        clear_btn = W.ghost_btn("مسح الكل")
-        clear_btn.clicked.connect(self.clear)
-        side.addWidget(clear_btn)
         side.addStretch()
         body.addLayout(side, 1)
         root.addLayout(body)
