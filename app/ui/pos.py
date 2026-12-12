@@ -26,7 +26,7 @@ class PosPage(QWidget):
         is_return = self.mode != "sale"
         root.addLayout(W.title(
             "نقطة البيع" if self.mode == "sale" else "ترجيع مبيعات",
-            "امسح الباركود أو ابحث بالاسم — عدّل الكمية والسعر داخل الخلية نفسها، و✗ لحذف السطر",
+            "امسح الباركود أو ابحث بالاسم — عدّل الكمية والسعر داخل الخلية، و+ تزيد الكمية و− تنقصها، و✕ لحذف السطر",
             badge="مرتجع" if is_return else None,
             title_class="returnTitle" if is_return else None))
 
@@ -48,10 +48,13 @@ class PosPage(QWidget):
 
         body = QHBoxLayout()
         self.table = W.make_table(
-            ["الصنف", "الكمية", "السعر", "القيمة", ""], [260, 110, 110, 130, 60])
+            ["الصنف", "الكمية", "السعر", "القيمة", "الكود", "حذف"],
+            [230, 100, 100, 120, 100, 70])
+        W.fix_invoice_table(self.table)
         if is_return:
             self.table.setProperty("class", "returnTable")
-        self.table.cellClicked.connect(self.on_cell)
+        self._qty_keys = W.QtyKeyFilter(self.table, self.adjust_selected_qty)
+        self.table.installEventFilter(self._qty_keys)
         self._refreshing = False
         self._delegate = W.InlineNumberDelegate(self.table)
         self.table.setItemDelegate(self._delegate)
@@ -161,15 +164,25 @@ class PosPage(QWidget):
                 self.refresh_table()
                 return
         self.lines.append({
-            "item_id": item["id"], "name": item["name"], "qty": qty_milli,
+            "item_id": item["id"], "name": item["name"], "code": item["code"],
+            "qty": qty_milli,
             "unit_price": base_price, "unit_cost": item["cost_avg"],
         })
         self.refresh_table()
 
-    def on_cell(self, row, col):
-        if col == 4 and 0 <= row < len(self.lines):
-            del self.lines[row]
+    def delete_line(self, row):
+        if svc.delete_invoice_line(self.lines, row) is not None:
             self.refresh_table()
+            if self.lines:
+                self.table.setCurrentCell(min(row, len(self.lines) - 1), 1)
+                self.table.setFocus()
+
+    def adjust_selected_qty(self, delta_milli):
+        row = self.table.currentRow()
+        if svc.adjust_line_qty(self.lines, row, delta_milli) is not None:
+            self.refresh_table()
+            self.table.setCurrentCell(row, 1)
+            self.table.setFocus()
 
     def on_item_changed(self, item):
         if self._refreshing:
@@ -237,10 +250,18 @@ class PosPage(QWidget):
         self._refreshing = True
         self.table.setRowCount(len(self.lines))
         for i, line in enumerate(self.lines):
+            if not line.get("code"):
+                found = self.con.execute(
+                    "SELECT code FROM items WHERE id=?",
+                    (line["item_id"],)).fetchone()
+                line["code"] = found["code"] if found else ""
             W.set_row(self.table, i, [
                 line["name"], fmt_qty(line["qty"]), fmt_money(line["unit_price"]),
                 fmt_money(svc.invoice_line_total(line["qty"], line["unit_price"])),
-                "✗"])
+                line["code"], ""])
+            btn = W.delete_line_btn()
+            btn.clicked.connect(lambda _checked=False, r=i: self.delete_line(r))
+            self.table.setCellWidget(i, 5, btn)
         W.make_cells_editable(self.table, (1, 2))
         self._refreshing = False
         self.refresh_totals()
@@ -371,7 +392,8 @@ class PosPage(QWidget):
                 return
             inv = state["held"][row]
             self.lines = [{
-                "item_id": l["item_id"], "name": l["name"], "qty": l["qty"],
+                "item_id": l["item_id"], "name": l["name"], "code": l["code"],
+                "qty": l["qty"],
                 "unit_price": l["unit_price"], "orig_price": l["unit_price"],
                 "unit_cost": l["cost_avg"],
             } for l in svc.held_lines(self.con, inv["id"])]

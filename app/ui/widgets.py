@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """عناصر واجهة مشتركة — بساطة من أول نظرة."""
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QObject, Qt
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
@@ -81,6 +81,15 @@ def edit_btn(text="تعديل"):
     return b
 
 
+def delete_line_btn():
+    b = QPushButton("✕")
+    b.setProperty("class", "deleteLine")
+    b.setToolTip("حذف السطر")
+    b.setCursor(Qt.PointingHandCursor)
+    b.setFocusPolicy(Qt.NoFocus)
+    return b
+
+
 def danger_btn(text="حذف"):
     b = QPushButton(text)
     b.setProperty("class", "dangerSoft")
@@ -113,6 +122,14 @@ def make_table(headers, widths=None):
             table.setColumnWidth(i, w)
     table.horizontalHeader().setStretchLastSection(True)
     return table
+
+
+def fix_invoice_table(table):
+    """عمود الصنف يتمدد، وعمود الحذف يبقى ضيقاً في محله."""
+    from PySide6.QtWidgets import QHeaderView
+    header = table.horizontalHeader()
+    header.setStretchLastSection(False)
+    header.setSectionResizeMode(0, QHeaderView.Stretch)
 
 
 def set_row(table, row, values, aligns=None):
@@ -229,3 +246,24 @@ def make_cells_editable(table, editable_cols):
                 item.setFlags(item.flags() | Qt.ItemIsEditable)
             else:
                 item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+
+
+class QtyKeyFilter(QObject):
+    """+ تزيد كمية السطر المحدد و− تنقصها، فقط وتركيز الجدول عليه.
+
+    الحقول النصية ومحرر الخلية لا تمر أحداثهما هنا، فالكتابة فيها عادية.
+    """
+    def __init__(self, table, adjust):
+        super().__init__(table)
+        self.table, self.adjust = table, adjust
+
+    def eventFilter(self, obj, event):
+        if obj is self.table and event.type() == QEvent.KeyPress:
+            text = event.text()
+            if event.key() == Qt.Key_Plus or text == "+":
+                self.adjust(1000)
+                return True
+            if event.key() == Qt.Key_Minus or text == "-":
+                self.adjust(-1000)
+                return True
+        return super().eventFilter(obj, event)

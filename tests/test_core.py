@@ -175,3 +175,20 @@ class Phase2Phase3Test(CoreTest):
         self.assertEqual(bs["total_assets"],
                          bs["total_liabilities"] + bs["total_equity"])
         con.commit()
+
+
+class InvoiceLineEditTest(unittest.TestCase):
+    def test_plus_minus_and_delete_line(self):
+        lines = [{"name": "meat", "qty": 2000, "unit_price": M(600)},
+                 {"name": "سكر", "qty": 1000, "unit_price": M(100)}]
+        self.assertEqual(svc.adjust_line_qty(lines, 0, 1000), 3000)
+        self.assertEqual(svc.adjust_line_qty(lines, 0, -1000), 2000)
+        self.assertEqual(svc.adjust_line_qty(lines, 0, -1000), 1000)
+        # الناقص عند 1 لا يحذف ولا ينقص عن 1
+        self.assertEqual(svc.adjust_line_qty(lines, 0, -1000), 1000)
+        self.assertEqual(len(lines), 2)
+        removed = svc.delete_invoice_line(lines, 0)
+        self.assertEqual(removed["name"], "meat")
+        self.assertEqual([l["name"] for l in lines], ["سكر"])
+        self.assertIsNone(svc.delete_invoice_line(lines, 5))
+        self.assertIsNone(svc.adjust_line_qty(lines, 5, 1000))

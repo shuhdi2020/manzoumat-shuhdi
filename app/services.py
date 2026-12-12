@@ -868,7 +868,7 @@ def list_held(con):
 
 def held_lines(con, invoice_id):
     return con.execute(
-        "SELECT l.*, i.name, i.cost_avg FROM invoice_lines l"
+        "SELECT l.*, i.name, i.code, i.cost_avg FROM invoice_lines l"
         " JOIN items i ON i.id=l.item_id WHERE l.invoice_id=?",
         (invoice_id,)).fetchall()
 
@@ -1127,6 +1127,26 @@ def close_period(con, close_date, user_id=None):
 
 
 # ---------------------------------------------------------------- سطور الفواتير
+def adjust_line_qty(lines, row, delta_milli):
+    """زيادة/نقصان كمية سطر بمقدار ثابت، بحد أدنى 1 دون حذف السطر."""
+    if not (0 <= row < len(lines)):
+        return None
+    qty = lines[row]["qty"]
+    if delta_milli > 0:
+        qty += delta_milli
+    elif qty > 1000:
+        qty = max(1000, qty + delta_milli)
+    lines[row]["qty"] = qty
+    return qty
+
+
+def delete_invoice_line(lines, row):
+    """حذف سطر فاتورة غير مرحّلة فوراً؛ يعيد السطر المحذوف أو None."""
+    if 0 <= row < len(lines):
+        return lines.pop(row)
+    return None
+
+
 def invoice_line_total(qty_milli, unit_price) -> int:
     return round(qty_milli * unit_price / 1000)
 

@@ -58,6 +58,11 @@ QPushButton.dangerSoft {{
     border: 1px solid #E8B4AE; border-radius: 10px; padding: 10px 18px;
 }}
 QPushButton.dangerSoft:hover {{ background: #FADBD8; }}
+QPushButton.deleteLine {{
+    background: #FDECEA; color: {C['red']}; font-weight: bold; font-size: 16px;
+    border: 1px solid #E8B4AE; border-radius: 8px; padding: 2px 10px; margin: 3px 8px;
+}}
+QPushButton.deleteLine:hover {{ background: #C0392B; color: white; }}
 QPushButton:disabled {{
     background: #ECE7DA; color: #A39E8F; border: 1px solid {C['line']};
 }}
