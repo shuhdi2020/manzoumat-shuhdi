@@ -29,42 +29,85 @@ QFrame.card {{
 }}
 QLabel.cardTitle {{ color: {C['muted']}; font-size: 13px; }}
 QLabel.cardValue {{ font-size: 26px; font-weight: bold; color: {C['navy']}; }}
+/* نظام ألوان الأزرار الدلالي الموحد في البرنامج كله:
+   أساسي ذهبي، تعديل كحلي، حذف أحمر، إلغاء رمادي، تعطيل كهرماني،
+   تفعيل أخضر، طباعة/نسخ رمادي مزرقّ، ترجيع أحمر. */
+QPushButton {{
+    background: #ECEEF1; color: #334155; font-weight: bold;
+    border: 1px solid #CBD5E1; border-radius: 10px;
+    padding: 10px 18px; font-size: 15px; min-height: 22px;
+}}
+QPushButton:hover {{ background: #DDE3EA; }}
+QPushButton:pressed {{ background: #C9D2DE; }}
 QPushButton.primary {{
     background: {C['gold']}; color: {C['navy_dark']}; font-weight: bold;
-    border: none; border-radius: 10px; padding: 10px 22px; font-size: 16px;
+    border: 1px solid #A9863A; border-radius: 10px; padding: 10px 22px; font-size: 16px;
 }}
 QPushButton.primary:hover {{ background: {C['gold_light']}; }}
+QPushButton.primary:pressed {{ background: #B28E3E; }}
 QPushButton.returnPrimary {{
     background: {C['red']}; color: white; font-weight: bold;
-    border: none; border-radius: 10px; padding: 10px 22px; font-size: 16px;
+    border: 1px solid #922B21; border-radius: 10px; padding: 10px 22px; font-size: 16px;
 }}
 QPushButton.returnPrimary:hover {{ background: #A93226; }}
-QPushButton.ghost {{
-    background: {C['white']}; color: {C['navy']}; border: 1px solid {C['line']};
-    border-radius: 10px; padding: 10px 18px; font-size: 15px;
+QPushButton.returnPrimary:pressed {{ background: #922B21; }}
+QPushButton.edit {{
+    background: #1D4E89; color: white; font-weight: bold;
+    border: 1px solid #163C6B; border-radius: 10px; padding: 10px 18px;
 }}
-QPushButton.ghost:hover {{ border-color: {C['gold']}; }}
+QPushButton.edit:hover {{ background: #2A63AC; }}
+QPushButton.edit:pressed {{ background: #163C6B; }}
 QPushButton.danger {{
     background: {C['red']}; color: white; font-weight: bold;
-    border: none; border-radius: 10px; padding: 10px 18px;
+    border: 1px solid #922B21; border-radius: 10px; padding: 10px 18px;
 }}
-QPushButton.edit {{
-    background: {C['white']}; color: {C['navy']}; font-weight: bold;
-    border: 1px solid {C['gold']}; border-radius: 10px; padding: 10px 18px;
-}}
-QPushButton.edit:hover {{ background: {C['gold_light']}; }}
+QPushButton.danger:hover {{ background: #A93226; }}
+QPushButton.danger:pressed {{ background: #922B21; }}
 QPushButton.dangerSoft {{
     background: #FDECEA; color: {C['red']}; font-weight: bold;
     border: 1px solid #E8B4AE; border-radius: 10px; padding: 10px 18px;
 }}
 QPushButton.dangerSoft:hover {{ background: #FADBD8; }}
+QPushButton.dangerSoft:pressed {{ background: #F2C4BE; }}
+QPushButton.warn {{
+    background: #FDEBC8; color: #7A4D00; font-weight: bold;
+    border: 1px solid {C['amber']}; border-radius: 10px; padding: 10px 18px;
+}}
+QPushButton.warn:hover {{ background: #FADFA6; }}
+QPushButton.warn:pressed {{ background: #F2CF85; }}
+QPushButton.success {{
+    background: {C['green']}; color: white; font-weight: bold;
+    border: 1px solid #14663F; border-radius: 10px; padding: 10px 18px;
+}}
+QPushButton.success:hover {{ background: #25A56A; }}
+QPushButton.success:pressed {{ background: #14663F; }}
+QPushButton.utility {{
+    background: #546E7A; color: white; font-weight: bold;
+    border: 1px solid #3E545E; border-radius: 10px; padding: 10px 18px;
+}}
+QPushButton.utility:hover {{ background: #607D8B; }}
+QPushButton.utility:pressed {{ background: #3E545E; }}
+QPushButton.ghost, QPushButton.cancel {{
+    background: #ECEEF1; color: #334155; font-weight: bold;
+    border: 1px solid #CBD5E1; border-radius: 10px; padding: 10px 18px; font-size: 15px;
+}}
+QPushButton.ghost:hover, QPushButton.cancel:hover {{ background: #DDE3EA; border-color: #94A3B8; }}
+QPushButton.ghost:pressed, QPushButton.cancel:pressed {{ background: #C9D2DE; }}
+QPushButton.calcDigit {{
+    background: white; color: {C['navy']}; font-size: 20px;
+    border: 1px solid {C['line']}; border-radius: 10px;
+}}
+QPushButton.calcDigit:hover {{ background: {C['ivory']}; }}
+QPushButton.calcDigit:pressed {{ background: {C['gold_light']}; }}
 QPushButton.deleteLine {{
     background: #FDECEA; color: {C['red']}; font-weight: bold; font-size: 16px;
     border: 1px solid #E8B4AE; border-radius: 8px; padding: 2px 10px; margin: 3px 8px;
+    min-height: 0px;
 }}
 QPushButton.deleteLine:hover {{ background: #C0392B; color: white; }}
+QPushButton.deleteLine:pressed {{ background: #922B21; color: white; }}
 QPushButton:disabled {{
-    background: #ECE7DA; color: #A39E8F; border: 1px solid {C['line']};
+    background: #E7E1D3; color: #6F6A5E; border: 1px solid #D5CDB8;
 }}
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTextEdit {{
     background: {C['white']}; border: 1px solid {C['line']}; border-radius: 9px;

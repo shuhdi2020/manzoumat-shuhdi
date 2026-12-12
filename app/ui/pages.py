@@ -147,7 +147,7 @@ class ItemDialog(QDialog):
         btns = QHBoxLayout()
         save = W.primary_btn("حفظ التعديل" if item_id else "حفظ الصنف")
         save.clicked.connect(self.save)
-        cancel = W.ghost_btn("إلغاء")
+        cancel = W.cancel_btn("إلغاء")
         cancel.clicked.connect(self.reject)
         btns.addWidget(save)
         btns.addWidget(cancel)
@@ -258,7 +258,7 @@ class AddQuantityDialog(QDialog):
         btns = QHBoxLayout()
         save = W.primary_btn("حفظ الكمية")
         save.clicked.connect(self.save)
-        cancel = W.ghost_btn("إلغاء")
+        cancel = W.cancel_btn("إلغاء")
         cancel.clicked.connect(self.reject)
         btns.addWidget(save)
         btns.addWidget(cancel)
@@ -317,7 +317,7 @@ class ItemsPage(QWidget):
         add = W.primary_btn("إضافة صنف")
         add.clicked.connect(self.add_item)
         top.addWidget(add)
-        self.add_qty_btn = W.edit_btn("إضافة كمية")
+        self.add_qty_btn = W.primary_btn("إضافة كمية")
         self.add_qty_btn.clicked.connect(self.add_quantity)
         top.addWidget(self.add_qty_btn)
         self.edit_btn = W.edit_btn("تعديل صنف")
@@ -326,7 +326,7 @@ class ItemsPage(QWidget):
         self.delete_btn = W.danger_btn("حذف صنف")
         self.delete_btn.clicked.connect(self.delete_item)
         top.addWidget(self.delete_btn)
-        labels = W.ghost_btn("طباعة ملصقات")
+        labels = W.utility_btn("طباعة ملصقات")
         labels.clicked.connect(self.print_labels)
         top.addWidget(labels)
         root.addLayout(top)
@@ -354,6 +354,7 @@ class ItemsPage(QWidget):
         if item_id is not None:
             active = self._active[self.table.currentRow()]
             self.delete_btn.setText("حذف صنف" if active else "تفعيل صنف")
+            W.set_class(self.delete_btn, "danger" if active else "success")
 
     def add_item(self):
         if ItemDialog(self.con, self.user, self).exec():
@@ -481,7 +482,7 @@ class PartyDialog(QDialog):
         btns = QHBoxLayout()
         save = W.primary_btn("حفظ التعديل" if party_id else "حفظ")
         save.clicked.connect(self.save)
-        cancel = W.ghost_btn("إلغاء")
+        cancel = W.cancel_btn("إلغاء")
         cancel.clicked.connect(self.reject)
         btns.addWidget(save)
         btns.addWidget(cancel)
@@ -552,7 +553,7 @@ class PartiesPage(QWidget):
         actions = QHBoxLayout()
         receive = W.primary_btn("استلام مبلغ")
         receive.clicked.connect(lambda: self.money_dialog("in"))
-        pay = W.ghost_btn("صرف مبلغ")
+        pay = W.warn_btn("صرف مبلغ")
         pay.clicked.connect(lambda: self.money_dialog("out"))
         actions.addWidget(receive)
         actions.addWidget(pay)
@@ -570,6 +571,8 @@ class PartiesPage(QWidget):
         self.delete_btn.setEnabled(ok)
         if ok:
             self.delete_btn.setText("حذف" if self._active[row] else "تفعيل")
+            W.set_class(self.delete_btn,
+                        "danger" if self._active[row] else "success")
 
     def edit_party(self):
         row = self.table.currentRow()
@@ -1151,11 +1154,11 @@ class ExpensesPage(QWidget):
         return dlg, form
 
     @staticmethod
-    def _dialog_buttons(form, save_text):
+    def _dialog_buttons(form, save_text, danger=False):
         error = W.error_label()
         form.addRow(error)
-        save = W.primary_btn(save_text)
-        cancel = W.ghost_btn("إلغاء")
+        save = W.danger_btn(save_text) if danger else W.primary_btn(save_text)
+        cancel = W.cancel_btn("إلغاء")
         btns = QHBoxLayout()
         btns.addWidget(save)
         btns.addWidget(cancel)
@@ -1219,7 +1222,7 @@ class ExpensesPage(QWidget):
         reason = QLineEdit()
         reason.setPlaceholderText("سبب الحذف (إلزامي)")
         form.addRow("السبب", reason)
-        error, save, cancel = self._dialog_buttons(form, "حذف بقيد عكسي")
+        error, save, cancel = self._dialog_buttons(form, "حذف بقيد عكسي", danger=True)
         cancel.clicked.connect(dlg.reject)
 
         def do_delete():
@@ -1394,7 +1397,7 @@ class SettingsPage(QWidget):
         self.delete_user_btn = W.danger_btn("حذف نهائي")
         self.delete_user_btn.clicked.connect(self.delete_user)
         ubtns.addWidget(self.delete_user_btn)
-        self.active_btn = W.ghost_btn("تعطيل")
+        self.active_btn = W.warn_btn("تعطيل")
         self.active_btn.clicked.connect(self.toggle_active)
         ubtns.addWidget(self.active_btn)
         ubtns.addStretch()
@@ -1415,23 +1418,19 @@ class SettingsPage(QWidget):
         uform.addWidget(self.new_pass, 2)
         uform.addWidget(QLabel("الدور"))
         uform.addWidget(self.new_role, 1)
-        add = W.ghost_btn("إضافة مستخدم")
+        add = W.primary_btn("إضافة مستخدم")
         add.clicked.connect(self.add_user)
         uform.addWidget(add)
         root.addLayout(uform)
         tools = QHBoxLayout()
         tools.setSpacing(10)
-        backup = W.ghost_btn("نسخ احتياطي الآن")
+        backup = W.utility_btn("نسخ احتياطي الآن")
         backup.clicked.connect(self.backup_now)
         tools.addWidget(backup, 1)
-        restore = W.ghost_btn("استرجاع نسخة احتياطية")
+        restore = W.utility_btn("استرجاع نسخة احتياطية")
         restore.clicked.connect(self.restore_backup)
         tools.addWidget(restore, 1)
-        reset = QPushButton("⚠  تصفير البرنامج بالكامل")
-        reset.setStyleSheet(
-            "background:#B3261E;color:white;font-weight:bold;"
-            "border-radius:10px;padding:10px;font-size:15px;")
-        reset.setCursor(Qt.PointingHandCursor)
+        reset = W.danger_btn("⚠  تصفير البرنامج بالكامل")
         reset.clicked.connect(self.reset_all)
         tools.addWidget(reset, 1)
         root.addLayout(tools)
@@ -1478,6 +1477,8 @@ class SettingsPage(QWidget):
         if uid is not None:
             row = self.users_table.currentRow()
             self.active_btn.setText("تعطيل" if self._user_active[row] else "تفعيل")
+            W.set_class(self.active_btn,
+                        "warn" if self._user_active[row] else "success")
 
     def edit_user(self):
         uid = self._selected_user_id()
@@ -1508,7 +1509,7 @@ class SettingsPage(QWidget):
         error = W.error_label()
         form.addRow(error)
         save = W.primary_btn("حفظ التعديل")
-        cancel = W.ghost_btn("إلغاء")
+        cancel = W.cancel_btn("إلغاء")
         cancel.clicked.connect(dlg.reject)
         btns = QHBoxLayout()
         btns.addWidget(save)

@@ -35,12 +35,12 @@ class CalculatorDialog(QDialog):
                 btn.setCursor(Qt.PointingHandCursor)
                 if label == "=":
                     btn.setProperty("class", "primary")
+                elif label in ("C", "⌫"):
+                    btn.setProperty("class", "dangerSoft")
                 elif label in "÷×−+%":
-                    btn.setProperty("class", "ghost")
+                    btn.setProperty("class", "edit")
                 else:
-                    btn.setStyleSheet(
-                        "font-size:20px;background:white;border:1px solid #E2DCCB;"
-                        "border-radius:10px;")
+                    btn.setProperty("class", "calcDigit")
                 btn.clicked.connect(lambda _=False, t=label: self.press(t))
                 grid.addWidget(btn, r, c)
         root.addLayout(grid)

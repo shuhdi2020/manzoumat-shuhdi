@@ -92,7 +92,36 @@ def delete_line_btn():
 
 def danger_btn(text="حذف"):
     b = QPushButton(text)
-    b.setProperty("class", "dangerSoft")
+    b.setProperty("class", "danger")
+    b.setCursor(Qt.PointingHandCursor)
+    return b
+
+
+def cancel_btn(text="إلغاء"):
+    b = QPushButton(text)
+    b.setProperty("class", "cancel")
+    b.setCursor(Qt.PointingHandCursor)
+    return b
+
+
+def utility_btn(text):
+    """طباعة وتصدير ونسخ احتياطي: رمادي مزرقّ مميز."""
+    b = QPushButton(text)
+    b.setProperty("class", "utility")
+    b.setCursor(Qt.PointingHandCursor)
+    return b
+
+
+def warn_btn(text="تعطيل"):
+    b = QPushButton(text)
+    b.setProperty("class", "warn")
+    b.setCursor(Qt.PointingHandCursor)
+    return b
+
+
+def success_btn(text="تفعيل"):
+    b = QPushButton(text)
+    b.setProperty("class", "success")
     b.setCursor(Qt.PointingHandCursor)
     return b
 
@@ -165,6 +194,8 @@ def show_error(parent, message):
     box.setIcon(QMessageBox.Warning)
     box.setWindowTitle("منظومة شُهدي")
     box.setText(str(message))
+    ok = box.addButton("حسناً", QMessageBox.AcceptRole)
+    ok.setProperty("class", "primary")
     box.exec()
 
 
@@ -173,6 +204,8 @@ def show_info(parent, message):
     box.setIcon(QMessageBox.Information)
     box.setWindowTitle("منظومة شُهدي")
     box.setText(str(message))
+    ok = box.addButton("حسناً", QMessageBox.AcceptRole)
+    ok.setProperty("class", "primary")
     box.exec()
 
 
@@ -182,7 +215,9 @@ def confirm(parent, message) -> bool:
     box.setWindowTitle("منظومة شُهدي")
     box.setText(message)
     yes = box.addButton("نعم", QMessageBox.YesRole)
-    box.addButton("إلغاء", QMessageBox.NoRole)
+    yes.setProperty("class", "primary")
+    no = box.addButton("إلغاء", QMessageBox.NoRole)
+    no.setProperty("class", "cancel")
     box.exec()
     return box.clickedButton() is yes
 

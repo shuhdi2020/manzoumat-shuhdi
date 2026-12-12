@@ -97,7 +97,7 @@ class PosPage(QWidget):
             hold_btn = W.ghost_btn("تعليق الفاتورة")
             hold_btn.clicked.connect(self.hold)
             side.addWidget(hold_btn)
-            recall_btn = W.ghost_btn("استرجاع معلقة")
+            recall_btn = W.utility_btn("استرجاع معلقة")
             recall_btn.clicked.connect(self.recall)
             side.addWidget(recall_btn)
         clear_btn = W.ghost_btn("مسح الكل")
