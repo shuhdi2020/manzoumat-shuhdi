@@ -1,0 +1,146 @@
+# -*- coding: utf-8 -*-
+"""اختبارات التعديل/الحذف/التعطيل — حفظ صريح وحماية التاريخ المحاسبي."""
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from app import db as dbmod
+from app import services as svc
+from app.config import to_minor as M
+
+
+class EditDeleteTest(unittest.TestCase):
+    def setUp(self):
+        fd, self.path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        self.con = dbmod.connect(self.path)
+        dbmod.init_db(self.con)
+        self.uid = svc.create_user(self.con, "مدير", "1234", "manager")
+        self.con.commit()
+
+    def tearDown(self):
+        self.con.close()
+        os.unlink(self.path)
+
+    def test_update_item_and_duplicate_code_rejected(self):
+        con, uid = self.con, self.uid
+        meat = svc.add_item(con, "1001", "meat", cost=M(500),
+                            price_retail=M(600), price_wholesale1=M(550),
+                            user_id=uid)
+        svc.add_item(con, "1002", "سكر", user_id=uid)
+        svc.update_item(con, meat, "1001", "لحم بقري", unit="كيلو",
+                        cost=M(520), price_retail=M(650),
+                        price_wholesale1=M(600), price_wholesale2=M(580),
+                        reorder_limit=5_000, expiry_date="2026-12-31",
+                        alt_barcodes=["MEAT-ALT"], user_id=uid)
+        row = con.execute("SELECT * FROM items WHERE id=?", (meat,)).fetchone()
+        self.assertEqual(row["name"], "لحم بقري")
+        self.assertEqual(row["price_retail"], M(650))
+        self.assertEqual(row["price_wholesale2"], M(580))
+        self.assertEqual(svc.find_by_barcode(con, "MEAT-ALT")[0]["id"], meat)
+        with self.assertRaises(svc.BusinessError):
+            svc.update_item(con, meat, "1002", "لحم", user_id=uid)
+        with self.assertRaises(svc.BusinessError):
+            svc.update_item(con, meat, "1001", "لحم",
+                            alt_barcodes=["1002"], user_id=uid)
+        audit = con.execute(
+            "SELECT COUNT(*) FROM audit_log WHERE action='تعديل صنف'"
+        ).fetchone()[0]
+        self.assertEqual(audit, 1)
+
+    def test_cost_locked_with_stock(self):
+        con, uid = self.con, self.uid
+        item = svc.add_item(con, "2001", "زيت", cost=M(100),
+                            opening_qty=10_000, user_id=uid)
+        with self.assertRaises(svc.BusinessError):
+            svc.update_item(con, item, "2001", "زيت", cost=M(90), user_id=uid)
+        # تعديل السعر مسموح دائماً
+        svc.update_item(con, item, "2001", "زيت", cost=M(100),
+                        price_retail=M(150), user_id=uid)
+
+    def test_delete_item_without_movements(self):
+        con, uid = self.con, self.uid
+        item = svc.add_item(con, "3001", "صنف غلط", user_id=uid)
+        svc.add_item_barcode(con, item, "3001-ALT")
+        self.assertEqual(svc.delete_or_deactivate_item(con, item, uid), "deleted")
+        self.assertIsNone(con.execute(
+            "SELECT 1 FROM items WHERE id=?", (item,)).fetchone())
+
+    def test_deactivate_item_with_movements_hides_from_sale(self):
+        con, uid = self.con, self.uid
+        item = svc.add_item(con, "4001", "حليب", cost=M(10),
+                            price_retail=M(15), opening_qty=20_000, user_id=uid)
+        svc.post_sale(con, [(item, 1_000, M(15))], paid=M(15), user_id=uid)
+        self.assertEqual(
+            svc.delete_or_deactivate_item(con, item, uid), "deactivated")
+        self.assertIsNone(svc.find_by_barcode(con, "4001"))
+        # التاريخ باقٍ: الفاتورة والمخزون كما هما
+        self.assertEqual(svc.item_stock(con, item), 19_000)
+        svc.reactivate_item(con, item, uid)
+        self.assertIsNotNone(svc.find_by_barcode(con, "4001"))
+
+    def test_update_and_deactivate_party_with_balance(self):
+        con, uid = self.con, self.uid
+        cust = svc.add_party(con, "زبون", opening_balance=M(300), user_id=uid)
+        svc.update_party(con, cust, "زبون النور", phone="0900000000",
+                         area="أم درمان", sale_type="wholesale1",
+                         debt_ceiling=M(1000), user_id=uid)
+        row = con.execute("SELECT * FROM parties WHERE id=?", (cust,)).fetchone()
+        self.assertEqual(row["name"], "زبون النور")
+        self.assertEqual(row["area"], "أم درمان")
+        self.assertEqual(svc.party_balance(con, cust), M(300))
+        self.assertEqual(
+            svc.delete_or_deactivate_party(con, cust, uid), "deactivated")
+        self.assertEqual(svc.party_balance(con, cust), M(300))
+        svc.reactivate_party(con, cust, uid)
+        self.assertEqual(con.execute(
+            "SELECT active FROM parties WHERE id=?", (cust,)).fetchone()[0], 1)
+
+    def test_delete_party_without_movements(self):
+        con, uid = self.con, self.uid
+        party = svc.add_party(con, "اسم غلط", user_id=uid)
+        self.assertEqual(
+            svc.delete_or_deactivate_party(con, party, uid), "deleted")
+
+    def test_user_protections(self):
+        con, uid = self.con, self.uid
+        cashier = svc.create_user(con, "كاشير", "5678", "cashier", user_id=uid)
+        # لا تعطيل للنفس ولا لآخر مدير ولا تخفيض دوره
+        with self.assertRaises(svc.BusinessError):
+            svc.set_user_active(con, uid, False, actor_id=uid)
+        with self.assertRaises(svc.BusinessError):
+            svc.set_user_active(con, uid, False, actor_id=cashier)
+        with self.assertRaises(svc.BusinessError):
+            svc.update_user_role(con, uid, "cashier", actor_id=cashier)
+        # تعديل دور وإعادة كلمة سر وتعطيل/تفعيل للكاشير
+        svc.update_user_role(con, cashier, "accountant", actor_id=uid)
+        svc.reset_user_password(con, cashier, "9999", actor_id=uid)
+        self.assertEqual(
+            svc.authenticate(con, "كاشير", "9999")["role"], "accountant")
+        svc.set_user_active(con, cashier, False, actor_id=uid)
+        with self.assertRaises(svc.BusinessError):
+            svc.authenticate(con, "كاشير", "9999")
+        svc.set_user_active(con, cashier, True, actor_id=uid)
+        self.assertIsNotNone(svc.authenticate(con, "كاشير", "9999"))
+
+    def test_reverse_expense_once(self):
+        con, uid = self.con, self.uid
+        svc.record_revenue(con, M(1000), "رأس مال", user_id=uid)
+        svc.record_expense(con, M(200), "نقل بالغلط", user_id=uid)
+        move_id = con.execute(
+            "SELECT id FROM cash_moves WHERE kind='expense'").fetchone()[0]
+        self.assertEqual(svc.cashbox_balance(con), M(800))
+        with self.assertRaises(svc.BusinessError):
+            svc.reverse_expense_revenue(con, move_id, "", user_id=uid)
+        svc.reverse_expense_revenue(con, move_id, "سُجل مرتين", user_id=uid)
+        self.assertEqual(svc.cashbox_balance(con), M(1000))
+        with self.assertRaises(svc.BusinessError):
+            svc.reverse_expense_revenue(con, move_id, "مرة أخرى", user_id=uid)
+        self.assertEqual(svc.integrity_check(con), [])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

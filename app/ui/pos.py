@@ -2,7 +2,8 @@
 """نقطة البيع والترجيع — سرعة وبساطة، باركود أو بحث بالاسم."""
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QComboBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QVBoxLayout, QWidget,
+    QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+    QListWidget, QVBoxLayout, QWidget,
 )
 
 from .. import services as svc
@@ -24,7 +25,7 @@ class PosPage(QWidget):
         root.setSpacing(12)
         root.addLayout(W.title(
             "نقطة البيع" if self.mode == "sale" else "ترجيع مبيعات",
-            "امسح الباركود أو اكتب الكود أو ابحث بالاسم — Enter للإضافة"))
+            "امسح الباركود أو ابحث بالاسم — قبل الترحيل: ضغط مزدوج على سطر لتعديله، و✗ لحذفه"))
 
         top = QHBoxLayout()
         self.search = QLineEdit()
@@ -46,6 +47,7 @@ class PosPage(QWidget):
         self.table = W.make_table(
             ["الصنف", "الكمية", "السعر", "القيمة", ""], [260, 110, 110, 130, 60])
         self.table.cellClicked.connect(self.on_cell)
+        self.table.cellDoubleClicked.connect(lambda r, c: self.edit_line(r))
         body.addWidget(self.table, 3)
 
         side = QVBoxLayout()
@@ -151,6 +153,43 @@ class PosPage(QWidget):
             del self.lines[row]
             self.refresh_table()
 
+    def edit_line(self, row):
+        if not (0 <= row < len(self.lines)):
+            return
+        line = self.lines[row]
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"تعديل سطر — {line['name']}")
+        form = QFormLayout(dlg)
+        qty = W.money_input()
+        qty.setText(fmt_qty(line["qty"]))
+        price = W.money_input()
+        price.setText(fmt_money(line["unit_price"]))
+        form.addRow("الكمية", qty)
+        form.addRow("السعر", price)
+        error = W.error_label()
+        form.addRow(error)
+        save = W.primary_btn("حفظ التعديل")
+        cancel = W.ghost_btn("إلغاء")
+        cancel.clicked.connect(dlg.reject)
+        btns = QHBoxLayout()
+        btns.addWidget(save)
+        btns.addWidget(cancel)
+        form.addRow(btns)
+
+        def do_save():
+            try:
+                q, pr = W.read_qty(qty), W.read_money(price)
+                if q <= 0 or pr < 0:
+                    raise ValueError("الكمية أكبر من صفر والسعر لا يكون سالباً")
+            except ValueError as exc:
+                W.set_inline_error(error, exc)
+                return
+            line["qty"], line["unit_price"] = q, pr
+            self.refresh_table()
+            dlg.accept()
+        save.clicked.connect(do_save)
+        dlg.exec()
+
     def refresh_table(self):
         self.table.setRowCount(len(self.lines))
         for i, line in enumerate(self.lines):
@@ -241,23 +280,43 @@ class PosPage(QWidget):
         self.clear()
 
     def recall(self):
-        from PySide6.QtWidgets import QDialog, QListWidget, QVBoxLayout
         held = svc.list_held(self.con)
         if not held:
             W.show_info(self, "لا توجد فواتير معلقة")
             return
         dlg = QDialog(self)
         dlg.setWindowTitle("الفواتير المعلقة")
-        dlg.setMinimumWidth(420)
+        dlg.setMinimumWidth(460)
         lay = QVBoxLayout(dlg)
+        hint = QLabel("ضغط مزدوج لاسترجاع الفاتورة وتعديلها قبل الترحيل، "
+                      "أو اخترها واحذفها")
+        hint.setProperty("class", "hint")
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
         lst = QListWidget()
-        for inv in held:
-            lst.addItem(f"{inv['number']} — {fmt_money(inv['total'])}"
-                        f"{' — ' + inv['party_name'] if inv['party_name'] else ''}")
         lay.addWidget(lst)
+        state = {"held": held}
 
-        def pick(item):
-            inv = held[lst.row(item)]
+        def fill():
+            lst.clear()
+            for inv in state["held"]:
+                lst.addItem(f"{inv['number']} — {fmt_money(inv['total'])}"
+                            f"{' — ' + inv['party_name'] if inv['party_name'] else ''}")
+            if state["held"]:
+                lst.setCurrentRow(0)
+        fill()
+        btns = QHBoxLayout()
+        recall_btn = W.primary_btn("استرجاع")
+        delete_btn = W.danger_btn("حذف الفاتورة المعلقة")
+        btns.addWidget(recall_btn)
+        btns.addWidget(delete_btn)
+        lay.addLayout(btns)
+
+        def pick():
+            row = lst.currentRow()
+            if not (0 <= row < len(state["held"])):
+                return
+            inv = state["held"][row]
             self.lines = [{
                 "item_id": l["item_id"], "name": l["name"], "qty": l["qty"],
                 "unit_price": l["unit_price"], "unit_cost": l["cost_avg"],
@@ -267,5 +326,23 @@ class PosPage(QWidget):
             self.refresh_table()
             dlg.accept()
 
-        lst.itemActivated.connect(pick)
+        def delete():
+            row = lst.currentRow()
+            if not (0 <= row < len(state["held"])):
+                return
+            inv = state["held"][row]
+            if not W.confirm(dlg, f"حذف الفاتورة المعلقة {inv['number']} "
+                                  f"({fmt_money(inv['total'])}) نهائياً؟"):
+                return
+            svc.delete_held(self.con, inv["id"], self.user["id"])
+            self.con.commit()
+            state["held"] = svc.list_held(self.con)
+            if not state["held"]:
+                dlg.accept()
+                return
+            fill()
+
+        recall_btn.clicked.connect(pick)
+        delete_btn.clicked.connect(delete)
+        lst.itemActivated.connect(lambda _item: pick())
         dlg.exec()

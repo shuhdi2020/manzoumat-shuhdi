@@ -6,7 +6,7 @@ import os
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QPushButton,
-    QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+    QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
     QVBoxLayout, QWidget,
 )
 
@@ -96,10 +96,10 @@ class DashboardPage(QWidget):
 
 
 class ItemDialog(QDialog):
-    def __init__(self, con, user, parent=None):
+    def __init__(self, con, user, parent=None, item_id=None):
         super().__init__(parent)
-        self.con, self.user = con, user
-        self.setWindowTitle("بطاقة صنف")
+        self.con, self.user, self.item_id = con, user, item_id
+        self.setWindowTitle("تعديل صنف" if item_id else "بطاقة صنف")
         self.setMinimumWidth(460)
         form = QFormLayout(self)
         self.code = QLineEdit()
@@ -114,6 +114,7 @@ class ItemDialog(QDialog):
         self.cost = W.money_input()
         self.retail = W.money_input()
         self.wholesale1 = W.money_input()
+        self.wholesale2 = W.money_input()
         self.opening = W.money_input()
         self.reorder = W.money_input()
         form.addRow("رقم الكود (باركود)", self.code)
@@ -123,19 +124,55 @@ class ItemDialog(QDialog):
         form.addRow("سعر التكلفة", self.cost)
         form.addRow("سعر البيع قطاعي", self.retail)
         form.addRow("سعر البيع جملة", self.wholesale1)
-        form.addRow("رصيد أول المدة (كمية)", self.opening)
+        form.addRow("سعر البيع جملة 2", self.wholesale2)
+        if item_id:
+            stock = svc.item_stock(con, item_id)
+            stock_lbl = QLabel(f"{fmt_qty(stock)} — الكمية لا تُعدَّل من هنا؛ "
+                               "تتغير بالبيع والشراء وتسوية الجرد فقط")
+            stock_lbl.setProperty("class", "hint")
+            stock_lbl.setWordWrap(True)
+            form.addRow("المخزون الحالي", stock_lbl)
+        else:
+            form.addRow("رصيد أول المدة (كمية)", self.opening)
         form.addRow("حد الطلب", self.reorder)
         self.expiry = QLineEdit()
         self.expiry.setPlaceholderText("2026-12-31 (اختياري)")
         form.addRow("انتهاء الصلاحية", self.expiry)
+        self.alt_barcodes = QLineEdit()
+        self.alt_barcodes.setPlaceholderText("اختياري — افصل بينها بفاصلة")
+        form.addRow("باركودات بديلة", self.alt_barcodes)
+        self.error = W.error_label()
+        form.addRow(self.error)
         btns = QHBoxLayout()
-        save = W.primary_btn("حفظ الصنف")
+        save = W.primary_btn("حفظ التعديل" if item_id else "حفظ الصنف")
         save.clicked.connect(self.save)
         cancel = W.ghost_btn("إلغاء")
         cancel.clicked.connect(self.reject)
         btns.addWidget(save)
         btns.addWidget(cancel)
         form.addRow(btns)
+
+        if item_id:
+            row = con.execute(
+                "SELECT i.*, g.name AS gname FROM items i"
+                " LEFT JOIN item_groups g ON g.id=i.group_id WHERE i.id=?",
+                (item_id,)).fetchone()
+            self.code.setText(row["code"])
+            self.name.setText(row["name"])
+            self.group.setCurrentText(row["gname"] or "")
+            if self.unit.findText(row["unit"]) < 0:
+                self.unit.addItem(row["unit"])
+            self.unit.setCurrentText(row["unit"])
+            self.cost.setText(fmt_money(row["cost_avg"]))
+            self.retail.setText(fmt_money(row["price_retail"]))
+            self.wholesale1.setText(fmt_money(row["price_wholesale1"]))
+            self.wholesale2.setText(fmt_money(row["price_wholesale2"]))
+            self.reorder.setText(fmt_qty(row["reorder_limit"]))
+            self.expiry.setText(row["expiry_date"] or "")
+            self.alt_barcodes.setText("، ".join(
+                r[0] for r in con.execute(
+                    "SELECT barcode FROM item_barcodes WHERE item_id=? ORDER BY id",
+                    (item_id,))))
 
     def save(self):
         try:
@@ -148,18 +185,32 @@ class ItemDialog(QDialog):
                     "SELECT id FROM item_groups WHERE name=?", (gname,)).fetchone()[0]
             warehouse = self.con.execute(
                 "SELECT id FROM warehouses ORDER BY id LIMIT 1").fetchone()[0]
-            svc.add_item(
-                self.con, self.code.text(), self.name.text(), group_id=group_id,
-                warehouse_id=warehouse, unit=self.unit.currentText(),
-                cost=W.read_money(self.cost), price_retail=W.read_money(self.retail),
-                price_wholesale1=W.read_money(self.wholesale1),
-                reorder_limit=W.read_qty(self.reorder),
-                expiry_date=self.expiry.text().strip() or None,
-                opening_qty=W.read_qty(self.opening), user_id=self.user["id"])
+            alts = [b.strip() for b in
+                    self.alt_barcodes.text().replace("،", ",").split(",") if b.strip()]
+            common = dict(group_id=group_id, unit=self.unit.currentText(),
+                          cost=W.read_money(self.cost),
+                          price_retail=W.read_money(self.retail),
+                          price_wholesale1=W.read_money(self.wholesale1),
+                          price_wholesale2=W.read_money(self.wholesale2),
+                          reorder_limit=W.read_qty(self.reorder),
+                          expiry_date=self.expiry.text().strip() or None,
+                          user_id=self.user["id"])
+            if self.item_id:
+                svc.update_item(self.con, self.item_id, self.code.text(),
+                                self.name.text(), alt_barcodes=alts, **common)
+            else:
+                new_id = svc.add_item(
+                    self.con, self.code.text(), self.name.text(),
+                    warehouse_id=warehouse,
+                    opening_qty=W.read_qty(self.opening), **common)
+                for b in alts:
+                    svc.add_item_barcode(self.con, new_id, b,
+                                         self.unit.currentText(), 1000,
+                                         W.read_money(self.retail))
             self.con.commit()
         except (svc.BusinessError, ValueError) as exc:
             self.con.rollback()
-            W.show_error(self, str(exc))
+            W.set_inline_error(self.error, exc)
             return
         self.accept()
 
@@ -168,6 +219,7 @@ class ItemsPage(QWidget):
     def __init__(self, con, user):
         super().__init__()
         self.con, self.user = con, user
+        self._ids, self._active = [], []
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 16, 20, 16)
         root.setSpacing(12)
@@ -180,19 +232,82 @@ class ItemsPage(QWidget):
         add = W.primary_btn("إضافة صنف")
         add.clicked.connect(self.add_item)
         top.addWidget(add)
+        self.edit_btn = W.edit_btn("تعديل صنف")
+        self.edit_btn.clicked.connect(self.edit_item)
+        top.addWidget(self.edit_btn)
+        self.delete_btn = W.danger_btn("حذف صنف")
+        self.delete_btn.clicked.connect(self.delete_item)
+        top.addWidget(self.delete_btn)
         labels = W.ghost_btn("طباعة ملصقات")
         labels.clicked.connect(self.print_labels)
         top.addWidget(labels)
         root.addLayout(top)
+        self.show_inactive = QCheckBox("إظهار الأصناف المعطلة")
+        self.show_inactive.toggled.connect(self.refresh)
+        root.addWidget(self.show_inactive)
         self.table = W.make_table(
-            ["الكود", "الصنف", "المجموعة", "المخزون", "التكلفة", "قطاعي", "جملة"],
-            [120, 260, 140, 110, 110, 110, 110])
+            ["الكود", "الصنف", "المجموعة", "المخزون", "التكلفة", "قطاعي", "جملة", "الحالة"],
+            [110, 240, 130, 100, 100, 100, 100, 90])
+        self.table.itemSelectionChanged.connect(self._sync_buttons)
+        self.table.cellDoubleClicked.connect(lambda r, c: self.edit_item())
         root.addWidget(self.table)
+        self._sync_buttons()
+
+    def _selected_id(self):
+        row = self.table.currentRow()
+        return self._ids[row] if 0 <= row < len(self._ids) else None
+
+    def _sync_buttons(self):
+        item_id = self._selected_id()
+        self.edit_btn.setEnabled(item_id is not None)
+        self.delete_btn.setEnabled(item_id is not None)
+        if item_id is not None:
+            active = self._active[self.table.currentRow()]
+            self.delete_btn.setText("حذف صنف" if active else "تفعيل صنف")
 
     def add_item(self):
-        dlg = ItemDialog(self.con, self.user, self)
-        if dlg.exec():
+        if ItemDialog(self.con, self.user, self).exec():
             self.refresh()
+
+    def edit_item(self):
+        item_id = self._selected_id()
+        if item_id is None:
+            return
+        if ItemDialog(self.con, self.user, self, item_id=item_id).exec():
+            self.refresh()
+
+    def delete_item(self):
+        item_id = self._selected_id()
+        if item_id is None:
+            return
+        row = self.con.execute("SELECT name,code,active FROM items WHERE id=?",
+                               (item_id,)).fetchone()
+        if not row["active"]:
+            svc.reactivate_item(self.con, item_id, self.user["id"])
+            self.con.commit()
+            W.show_info(self, f"فُعّل الصنف «{row['name']}» من جديد")
+            self.refresh()
+            return
+        has_moves = svc.item_has_movements(self.con, item_id)
+        if has_moves:
+            msg = (f"الصنف «{row['name']}» له حركات وفواتير سابقة، فلا يُحذف نهائياً "
+                   "حفاظاً على تاريخه وتقاريره.\n"
+                   "سيُعطَّل ويختفي من البيع والبحث، "
+                   "ويمكنك تفعيله لاحقاً من «إظهار الأصناف المعطلة».\n\nمتأكد؟")
+        else:
+            msg = f"سيُحذف الصنف «{row['name']}» ({row['code']}) نهائياً.\n\nمتأكد؟"
+        if not W.confirm(self, msg):
+            return
+        try:
+            result = svc.delete_or_deactivate_item(self.con, item_id, self.user["id"])
+            self.con.commit()
+        except svc.BusinessError as exc:
+            self.con.rollback()
+            W.show_error(self, str(exc))
+            return
+        W.show_info(self, "عُطّل الصنف واختفى من البيع، وتاريخه محفوظ"
+                    if result == "deactivated" else "حُذف الصنف نهائياً")
+        self.refresh()
 
     def print_labels(self):
         from .printing import print_labels
@@ -206,25 +321,30 @@ class ItemsPage(QWidget):
 
     def refresh(self):
         text = self.search.text().strip()
+        active_sql = "" if self.show_inactive.isChecked() else "i.active=1 AND "
         rows = self.con.execute(
             "SELECT i.*, g.name AS gname FROM items i"
             " LEFT JOIN item_groups g ON g.id=i.group_id"
-            " WHERE i.active=1 AND (i.name LIKE ? OR i.code LIKE ?)"
-            " ORDER BY i.name", (f"%{text}%", f"%{text}%")).fetchall()
+            f" WHERE {active_sql}(i.name LIKE ? OR i.code LIKE ?)"
+            " ORDER BY i.active DESC, i.name", (f"%{text}%", f"%{text}%")).fetchall()
+        self._ids = [r["id"] for r in rows]
+        self._active = [bool(r["active"]) for r in rows]
         self.table.setRowCount(len(rows))
         for i, r in enumerate(rows):
             W.set_row(self.table, i, [
                 r["code"], r["name"], r["gname"] or "—",
                 fmt_qty(svc.item_stock(self.con, r["id"])),
                 fmt_money(r["cost_avg"]), fmt_money(r["price_retail"]),
-                fmt_money(r["price_wholesale1"]) if r["price_wholesale1"] else "—"])
+                fmt_money(r["price_wholesale1"]) if r["price_wholesale1"] else "—",
+                "نشط" if r["active"] else "معطّل"])
+        self._sync_buttons()
 
 
 class PartyDialog(QDialog):
-    def __init__(self, con, user, parent=None):
+    def __init__(self, con, user, parent=None, party_id=None):
         super().__init__(parent)
-        self.con, self.user = con, user
-        self.setWindowTitle("بطاقة عميل / مورد")
+        self.con, self.user, self.party_id = con, user, party_id
+        self.setWindowTitle("تعديل عميل / مورد" if party_id else "بطاقة عميل / مورد")
         self.setMinimumWidth(440)
         form = QFormLayout(self)
         self.name = QLineEdit()
@@ -233,6 +353,7 @@ class PartyDialog(QDialog):
         self.kind.addItem("مورد", "supplier")
         self.kind.addItem("عميل ومورد", "both")
         self.phone = QLineEdit()
+        self.area = QLineEdit()
         self.sale_type = QComboBox()
         self.sale_type.addItem("قطاعي", "retail")
         self.sale_type.addItem("جملة 1", "wholesale1")
@@ -245,31 +366,57 @@ class PartyDialog(QDialog):
         form.addRow("الاسم", self.name)
         form.addRow("النوع", self.kind)
         form.addRow("الهاتف", self.phone)
+        form.addRow("المنطقة", self.area)
         form.addRow("نوع البيع (السعر)", self.sale_type)
         form.addRow("سقف الدين (0 = بلا سقف)", self.ceiling)
-        form.addRow("رصيد أول المدة", self.opening)
-        form.addRow("اتجاه الرصيد", self.opening_dir)
+        if party_id:
+            bal = svc.party_balance(con, party_id)
+            bal_lbl = QLabel(f"{W.balance_words(bal)} — الرصيد مشتق من القيود "
+                             "ولا يُعدَّل من هنا؛ يتصحح باستلام/صرف مبلغ")
+            bal_lbl.setProperty("class", "hint")
+            bal_lbl.setWordWrap(True)
+            form.addRow("الرصيد الحالي", bal_lbl)
+        else:
+            form.addRow("رصيد أول المدة", self.opening)
+            form.addRow("اتجاه الرصيد", self.opening_dir)
+        self.error = W.error_label()
+        form.addRow(self.error)
         btns = QHBoxLayout()
-        save = W.primary_btn("حفظ")
+        save = W.primary_btn("حفظ التعديل" if party_id else "حفظ")
         save.clicked.connect(self.save)
         cancel = W.ghost_btn("إلغاء")
         cancel.clicked.connect(self.reject)
         btns.addWidget(save)
         btns.addWidget(cancel)
         form.addRow(btns)
+        if party_id:
+            row = con.execute("SELECT * FROM parties WHERE id=?",
+                              (party_id,)).fetchone()
+            self.name.setText(row["name"])
+            self.kind.setCurrentIndex(max(0, self.kind.findData(row["kind"])))
+            self.phone.setText(row["phone"] or "")
+            self.area.setText(row["area"] or "")
+            self.sale_type.setCurrentIndex(
+                max(0, self.sale_type.findData(row["sale_type"])))
+            self.ceiling.setText(fmt_money(row["debt_ceiling"]))
 
     def save(self):
         try:
-            opening = W.read_money(self.opening) * self.opening_dir.currentData()
-            svc.add_party(
-                self.con, self.name.text(), kind=self.kind.currentData(),
-                phone=self.phone.text(), sale_type=self.sale_type.currentData(),
-                debt_ceiling=W.read_money(self.ceiling), opening_balance=opening,
-                user_id=self.user["id"])
+            common = dict(kind=self.kind.currentData(), phone=self.phone.text(),
+                          area=self.area.text(),
+                          sale_type=self.sale_type.currentData(),
+                          debt_ceiling=W.read_money(self.ceiling),
+                          user_id=self.user["id"])
+            if self.party_id:
+                svc.update_party(self.con, self.party_id, self.name.text(), **common)
+            else:
+                opening = W.read_money(self.opening) * self.opening_dir.currentData()
+                svc.add_party(self.con, self.name.text(),
+                              opening_balance=opening, **common)
             self.con.commit()
         except (svc.BusinessError, ValueError) as exc:
             self.con.rollback()
-            W.show_error(self, str(exc))
+            W.set_inline_error(self.error, exc)
             return
         self.accept()
 
@@ -290,9 +437,20 @@ class PartiesPage(QWidget):
         add = W.primary_btn("إضافة")
         add.clicked.connect(self.add_party)
         top.addWidget(add)
+        self.edit_btn = W.edit_btn("تعديل")
+        self.edit_btn.clicked.connect(self.edit_party)
+        top.addWidget(self.edit_btn)
+        self.delete_btn = W.danger_btn("حذف")
+        self.delete_btn.clicked.connect(self.delete_party)
+        top.addWidget(self.delete_btn)
         root.addLayout(top)
-        self.table = W.make_table(["الاسم", "النوع", "الهاتف", "الرصيد"],
-                                  [280, 120, 160, 260])
+        self.show_inactive = QCheckBox("إظهار المعطّلين")
+        self.show_inactive.toggled.connect(self.refresh)
+        root.addWidget(self.show_inactive)
+        self.table = W.make_table(["الاسم", "النوع", "الهاتف", "المنطقة", "الرصيد", "الحالة"],
+                                  [240, 110, 140, 130, 240, 90])
+        self.table.itemSelectionChanged.connect(self._sync_buttons)
+        self.table.cellDoubleClicked.connect(lambda r, c: self.edit_party())
         root.addWidget(self.table)
         actions = QHBoxLayout()
         receive = W.primary_btn("استلام مبلغ")
@@ -307,6 +465,55 @@ class PartiesPage(QWidget):
     def add_party(self):
         if PartyDialog(self.con, self.user, self).exec():
             self.refresh()
+
+    def _sync_buttons(self):
+        row = self.table.currentRow()
+        ok = 0 <= row < len(getattr(self, "_ids", []))
+        self.edit_btn.setEnabled(ok)
+        self.delete_btn.setEnabled(ok)
+        if ok:
+            self.delete_btn.setText("حذف" if self._active[row] else "تفعيل")
+
+    def edit_party(self):
+        row = self.table.currentRow()
+        if 0 <= row < len(self._ids):
+            if PartyDialog(self.con, self.user, self,
+                           party_id=self._ids[row]).exec():
+                self.refresh()
+
+    def delete_party(self):
+        row = self.table.currentRow()
+        if not (0 <= row < len(self._ids)):
+            return
+        party_id = self._ids[row]
+        rec = self.con.execute("SELECT name,active FROM parties WHERE id=?",
+                               (party_id,)).fetchone()
+        if not rec["active"]:
+            svc.reactivate_party(self.con, party_id, self.user["id"])
+            self.con.commit()
+            W.show_info(self, f"فُعّل «{rec['name']}» من جديد")
+            self.refresh()
+            return
+        bal = svc.party_balance(self.con, party_id)
+        if bal != 0 or svc.party_has_movements(self.con, party_id):
+            msg = (f"«{rec['name']}» له حركات أو رصيد ({W.balance_words(bal)})، "
+                   "فلا يُحذف نهائياً حفاظاً على تاريخه.\nسيُعطَّل ويختفي من "
+                   "القوائم، ويمكنك تفعيله لاحقاً من «إظهار المعطّلين».\n\nمتأكد؟")
+        else:
+            msg = f"سيُحذف «{rec['name']}» نهائياً.\n\nمتأكد؟"
+        if not W.confirm(self, msg):
+            return
+        try:
+            result = svc.delete_or_deactivate_party(
+                self.con, party_id, self.user["id"])
+            self.con.commit()
+        except svc.BusinessError as exc:
+            self.con.rollback()
+            W.show_error(self, str(exc))
+            return
+        W.show_info(self, "عُطّل واختفى من القوائم، وتاريخه محفوظ"
+                    if result == "deactivated" else "حُذف نهائياً")
+        self.refresh()
 
     def selected_party(self):
         row = self.table.currentRow()
@@ -351,16 +558,22 @@ class PartiesPage(QWidget):
 
     def refresh(self):
         text = self.search.text().strip()
+        active_sql = "" if self.show_inactive.isChecked() else "active=1 AND "
         rows = self.con.execute(
-            "SELECT * FROM parties WHERE active=1 AND name LIKE ? ORDER BY name",
+            f"SELECT * FROM parties WHERE {active_sql}name LIKE ?"
+            " ORDER BY active DESC, name",
             (f"%{text}%",)).fetchall()
         self._ids = [r["id"] for r in rows]
+        self._active = [bool(r["active"]) for r in rows]
         kinds = {"customer": "عميل", "supplier": "مورد", "both": "عميل ومورد"}
         self.table.setRowCount(len(rows))
         for i, r in enumerate(rows):
             W.set_row(self.table, i, [
                 r["name"], kinds.get(r["kind"], r["kind"]), r["phone"] or "—",
-                W.balance_words(svc.party_balance(self.con, r["id"]))])
+                r["area"] or "—",
+                W.balance_words(svc.party_balance(self.con, r["id"])),
+                "نشط" if r["active"] else "معطّل"])
+        self._sync_buttons()
 
 
 class CashboxPage(QWidget):
@@ -392,6 +605,11 @@ class CashboxPage(QWidget):
         close_btn = W.primary_btn("تسكير اليوم")
         close_btn.clicked.connect(self.close_day)
         root.addWidget(close_btn)
+        note = QLabel("الحركات المرحّلة وتسكير اليوم لا يُعدَّلان ولا يُحذفان — "
+                      "التصحيح بحركة جديدة أو قيد عكسي موثق")
+        note.setProperty("class", "hint")
+        note.setWordWrap(True)
+        root.addWidget(note)
         root.addWidget(QLabel("حركات اليوم"))
         self.table = W.make_table(["النوع", "المبلغ", "ملاحظات"], [220, 160, 320])
         root.addWidget(self.table)
@@ -403,7 +621,7 @@ class CashboxPage(QWidget):
         self.c_expected.value_label.setText(fmt_money(s["expected"]))
         kinds = {"sale": "بيع", "sale_return": "ترجيع", "purchase": "شراء",
                  "payment_in": "استلام", "payment_out": "صرف", "expense": "مصروف",
-                 "revenue": "إيراد", "adjust": "تسوية فرق",
+                 "revenue": "إيراد", "adjust": "تسوية فرق", "reversal": "قيد عكسي",
                  "day_close_deposit": "إيداع تسكير"}
         rows = self.con.execute(
             "SELECT * FROM cash_moves WHERE move_date=? ORDER BY id DESC",
@@ -490,7 +708,7 @@ class PurchasesPage(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 16, 20, 16)
         root.setSpacing(12)
-        root.addLayout(W.title("المشتريات", "امسح الباركود أو ابحث — الكود المجهول ينشئ صنفاً جديداً"))
+        root.addLayout(W.title("المشتريات", "امسح الباركود أو ابحث — قبل الترحيل: ضغط مزدوج على سطر لتعديله، و✗ لحذفه"))
         top = QHBoxLayout()
         self.search = QLineEdit()
         self.search.setPlaceholderText("باركود / كود / اسم الصنف…")
@@ -509,6 +727,7 @@ class PurchasesPage(QWidget):
                                   [260, 110, 140, 130, 60])
         self.table.cellClicked.connect(
             lambda r, c: (self.lines.pop(r), self.refresh_table()) if c == 4 and r < len(self.lines) else None)
+        self.table.cellDoubleClicked.connect(lambda r, c: self.edit_line(r))
         body.addWidget(self.table, 3)
         side = QVBoxLayout()
         side.setSpacing(10)
@@ -594,6 +813,43 @@ class PurchasesPage(QWidget):
         save.clicked.connect(do)
         dlg.exec()
 
+    def edit_line(self, row):
+        if not (0 <= row < len(self.lines)):
+            return
+        line = self.lines[row]
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"تعديل سطر — {line['name']}")
+        form = QFormLayout(dlg)
+        qty = W.money_input()
+        qty.setText(fmt_qty(line["qty"]))
+        cost = W.money_input()
+        cost.setText(fmt_money(line["unit_cost"]))
+        form.addRow("الكمية", qty)
+        form.addRow("تكلفة الوحدة", cost)
+        error = W.error_label()
+        form.addRow(error)
+        save = W.primary_btn("حفظ التعديل")
+        cancel = W.ghost_btn("إلغاء")
+        cancel.clicked.connect(dlg.reject)
+        btns = QHBoxLayout()
+        btns.addWidget(save)
+        btns.addWidget(cancel)
+        form.addRow(btns)
+
+        def do_save():
+            try:
+                q, c = W.read_qty(qty), W.read_money(cost)
+                if q <= 0 or c < 0:
+                    raise ValueError("الكمية أكبر من صفر والتكلفة لا تكون سالبة")
+            except ValueError as exc:
+                W.set_inline_error(error, exc)
+                return
+            line["qty"], line["unit_cost"] = q, c
+            self.refresh_table()
+            dlg.accept()
+        save.clicked.connect(do_save)
+        dlg.exec()
+
     def refresh_table(self):
         self.table.setRowCount(len(self.lines))
         total = 0
@@ -641,7 +897,8 @@ class ExpensesPage(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 16, 20, 16)
         root.setSpacing(12)
-        root.addLayout(W.title("المصروفات والإيرادات"))
+        root.addLayout(W.title("المصروفات والإيرادات",
+                               "المرحّل لا يُعدَّل ولا يُحذف — التصحيح بقيد عكسي موثق السبب"))
         form = QFormLayout()
         self.kind = QComboBox()
         self.kind.addItem("مصروف", "expense")
@@ -658,7 +915,11 @@ class ExpensesPage(QWidget):
         root.addWidget(save)
         root.addWidget(QLabel("حركات الصندوق اليوم"))
         self.table = W.make_table(["النوع", "المبلغ", "البيان"], [220, 160, 340])
+        self.table.itemSelectionChanged.connect(self._sync_reverse)
         root.addWidget(self.table)
+        self.reverse_btn = W.edit_btn("تصحيح بقيد عكسي")
+        self.reverse_btn.clicked.connect(self.reverse_selected)
+        root.addWidget(self.reverse_btn)
 
     def save(self):
         try:
@@ -678,15 +939,67 @@ class ExpensesPage(QWidget):
         self.memo.clear()
         self.refresh()
 
+    def _sync_reverse(self):
+        row = self.table.currentRow()
+        kinds = getattr(self, "_kinds", [])
+        self.reverse_btn.setEnabled(
+            0 <= row < len(kinds) and kinds[row] in ("expense", "revenue"))
+
+    def reverse_selected(self):
+        row = self.table.currentRow()
+        if not (0 <= row < len(getattr(self, "_ids", []))):
+            return
+        move_id = self._ids[row]
+        dlg = QDialog(self)
+        dlg.setWindowTitle("تصحيح بقيد عكسي")
+        dlg.setMinimumWidth(420)
+        form = QFormLayout(dlg)
+        reason = QLineEdit()
+        reason.setPlaceholderText("سبب التصحيح (إلزامي)")
+        form.addRow("السبب", reason)
+        error = W.error_label()
+        form.addRow(error)
+        save = W.primary_btn("تنفيذ القيد العكسي")
+        cancel = W.ghost_btn("إلغاء")
+        cancel.clicked.connect(dlg.reject)
+        btns = QHBoxLayout()
+        btns.addWidget(save)
+        btns.addWidget(cancel)
+        form.addRow(btns)
+
+        def do_save():
+            try:
+                svc.reverse_expense_revenue(self.con, move_id, reason.text(),
+                                            user_id=self.user["id"])
+                self.con.commit()
+            except svc.BusinessError as exc:
+                self.con.rollback()
+                W.set_inline_error(error, exc)
+                return
+            dlg.accept()
+            self.refresh()
+        save.clicked.connect(do_save)
+        dlg.exec()
+
     def refresh(self):
+        kinds_ar = {"sale": "بيع", "sale_return": "ترجيع مبيعات",
+                    "purchase": "شراء", "purchase_return": "ترجيع مشتريات",
+                    "payment_in": "استلام مبلغ", "payment_out": "صرف مبلغ",
+                    "expense": "مصروف", "revenue": "إيراد",
+                    "adjust": "تسوية فرق", "reversal": "قيد عكسي",
+                    "day_close_deposit": "إيداع تسكير"}
         rows = self.con.execute(
             "SELECT * FROM cash_moves WHERE move_date=? ORDER BY id DESC",
             (svc.today(),)).fetchall()
+        self._ids = [r["id"] for r in rows]
+        self._kinds = [r["kind"] for r in rows]
         self.table.setRowCount(len(rows))
         for i, r in enumerate(rows):
             sign = "+" if r["direction"] == "in" else "−"
-            W.set_row(self.table, i, [r["kind"], f"{sign} {fmt_money(r['amount'])}",
+            W.set_row(self.table, i, [kinds_ar.get(r["kind"], r["kind"]),
+                                      f"{sign} {fmt_money(r['amount'])}",
                                       r["notes"] or "—"])
+        self._sync_reverse()
 
 
 class ReportsPage(QWidget):
@@ -696,7 +1009,7 @@ class ReportsPage(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 16, 20, 16)
         root.setSpacing(12)
-        root.addLayout(W.title("التقارير", "أرقام من القيود مباشرة — لا تحديث يدوي"))
+        root.addLayout(W.title("التقارير", "قراءة فقط — أرقام من القيود مباشرة، لا تعديل ولا حذف من هنا"))
         top = QHBoxLayout()
         self.report = QComboBox()
         for label, key in [("مبيعات الفترة", "sales"), ("ربح الأصناف", "items"),
@@ -802,8 +1115,23 @@ class SettingsPage(QWidget):
         save.clicked.connect(self.save_settings)
         root.addWidget(save)
         root.addWidget(QLabel("المستخدمون"))
-        self.users_table = W.make_table(["المستخدم", "الدور"], [300, 200])
+        self.users_table = W.make_table(["المستخدم", "الدور", "الحالة"],
+                                        [280, 180, 120])
+        self.users_table.setMinimumHeight(170)
+        self.users_table.itemSelectionChanged.connect(self._sync_user_buttons)
         root.addWidget(self.users_table)
+        ubtns = QHBoxLayout()
+        self.role_btn = W.edit_btn("تعديل الدور")
+        self.role_btn.clicked.connect(self.edit_role)
+        ubtns.addWidget(self.role_btn)
+        self.pass_btn = W.ghost_btn("إعادة تعيين كلمة السر")
+        self.pass_btn.clicked.connect(self.reset_password)
+        ubtns.addWidget(self.pass_btn)
+        self.active_btn = W.danger_btn("تعطيل")
+        self.active_btn.clicked.connect(self.toggle_active)
+        ubtns.addWidget(self.active_btn)
+        ubtns.addStretch()
+        root.addLayout(ubtns)
         uform = QFormLayout()
         self.new_user = QLineEdit()
         self.new_pass = QLineEdit()
@@ -851,7 +1179,7 @@ class SettingsPage(QWidget):
     def add_user(self):
         try:
             svc.create_user(self.con, self.new_user.text(), self.new_pass.text(),
-                            self.new_role.currentData())
+                            self.new_role.currentData(), user_id=self.user["id"])
             self.con.commit()
         except svc.BusinessError as exc:
             self.con.rollback()
@@ -859,6 +1187,122 @@ class SettingsPage(QWidget):
             return
         self.new_user.clear()
         self.new_pass.clear()
+        self.refresh()
+
+    def _selected_user_id(self):
+        row = self.users_table.currentRow()
+        ids = getattr(self, "_user_ids", [])
+        return ids[row] if 0 <= row < len(ids) else None
+
+    def _sync_user_buttons(self):
+        uid = self._selected_user_id()
+        for b in (self.role_btn, self.pass_btn, self.active_btn):
+            b.setEnabled(uid is not None)
+        if uid is not None:
+            row = self.users_table.currentRow()
+            self.active_btn.setText("تعطيل" if self._user_active[row] else "تفعيل")
+
+    def edit_role(self):
+        uid = self._selected_user_id()
+        if uid is None:
+            return
+        rec = self.con.execute("SELECT username,role FROM users WHERE id=?",
+                               (uid,)).fetchone()
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"تعديل دور {rec['username']}")
+        dlg.setMinimumWidth(360)
+        form = QFormLayout(dlg)
+        role = QComboBox()
+        for label, key in [("مدير", "manager"), ("كاشير", "cashier"),
+                           ("محاسب", "accountant"), ("مخزن", "store")]:
+            role.addItem(label, key)
+        role.setCurrentIndex(max(0, role.findData(rec["role"])))
+        form.addRow("الدور", role)
+        error = W.error_label()
+        form.addRow(error)
+        save = W.primary_btn("حفظ التعديل")
+        cancel = W.ghost_btn("إلغاء")
+        cancel.clicked.connect(dlg.reject)
+        btns = QHBoxLayout()
+        btns.addWidget(save)
+        btns.addWidget(cancel)
+        form.addRow(btns)
+
+        def do_save():
+            try:
+                svc.update_user_role(self.con, uid, role.currentData(),
+                                     actor_id=self.user["id"])
+                self.con.commit()
+            except svc.BusinessError as exc:
+                self.con.rollback()
+                W.set_inline_error(error, exc)
+                return
+            dlg.accept()
+            self.refresh()
+        save.clicked.connect(do_save)
+        dlg.exec()
+
+    def reset_password(self):
+        uid = self._selected_user_id()
+        if uid is None:
+            return
+        rec = self.con.execute("SELECT username FROM users WHERE id=?",
+                               (uid,)).fetchone()
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"كلمة سر جديدة — {rec['username']}")
+        dlg.setMinimumWidth(380)
+        form = QFormLayout(dlg)
+        new_pass = QLineEdit()
+        new_pass.setEchoMode(QLineEdit.Password)
+        confirm_pass = QLineEdit()
+        confirm_pass.setEchoMode(QLineEdit.Password)
+        form.addRow("كلمة السر الجديدة", new_pass)
+        form.addRow("تأكيد كلمة السر", confirm_pass)
+        error = W.error_label()
+        form.addRow(error)
+        save = W.primary_btn("حفظ التعديل")
+        cancel = W.ghost_btn("إلغاء")
+        cancel.clicked.connect(dlg.reject)
+        btns = QHBoxLayout()
+        btns.addWidget(save)
+        btns.addWidget(cancel)
+        form.addRow(btns)
+
+        def do_save():
+            if new_pass.text() != confirm_pass.text():
+                W.set_inline_error(error, "كلمتا السر غير متطابقتين")
+                return
+            try:
+                svc.reset_user_password(self.con, uid, new_pass.text(),
+                                        actor_id=self.user["id"])
+                self.con.commit()
+            except svc.BusinessError as exc:
+                self.con.rollback()
+                W.set_inline_error(error, exc)
+                return
+            dlg.accept()
+            W.show_info(self, "تم تعيين كلمة سر جديدة")
+        save.clicked.connect(do_save)
+        dlg.exec()
+
+    def toggle_active(self):
+        uid = self._selected_user_id()
+        if uid is None:
+            return
+        rec = self.con.execute("SELECT username,active FROM users WHERE id=?",
+                               (uid,)).fetchone()
+        if rec["active"] and not W.confirm(
+                self, f"تعطيل المستخدم «{rec['username']}»؟ لن يستطيع الدخول "
+                      "حتى يُفعَّل من جديد، وتاريخه محفوظ."):
+            return
+        try:
+            svc.set_user_active(self.con, uid, not rec["active"],
+                                actor_id=self.user["id"])
+            self.con.commit()
+        except svc.BusinessError as exc:
+            self.con.rollback()
+            W.show_error(self, str(exc))
+            return
         self.refresh()
 
     def backup_now(self):
@@ -938,7 +1382,13 @@ class SettingsPage(QWidget):
         roles = {"manager": "مدير", "cashier": "كاشير",
                  "accountant": "محاسب", "store": "مخزن"}
         rows = self.con.execute(
-            "SELECT username,role FROM users WHERE active=1 ORDER BY username").fetchall()
+            "SELECT id,username,role,active FROM users"
+            " ORDER BY active DESC, username").fetchall()
+        self._user_ids = [r["id"] for r in rows]
+        self._user_active = [bool(r["active"]) for r in rows]
         self.users_table.setRowCount(len(rows))
         for i, r in enumerate(rows):
-            W.set_row(self.users_table, i, [r["username"], roles.get(r["role"], r["role"])])
+            W.set_row(self.users_table, i, [r["username"],
+                                            roles.get(r["role"], r["role"]),
+                                            "نشط" if r["active"] else "معطّل"])
+        self._sync_user_buttons()

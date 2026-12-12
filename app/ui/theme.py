@@ -38,6 +38,19 @@ QPushButton.danger {{
     background: {C['red']}; color: white; font-weight: bold;
     border: none; border-radius: 10px; padding: 10px 18px;
 }}
+QPushButton.edit {{
+    background: {C['white']}; color: {C['navy']}; font-weight: bold;
+    border: 1px solid {C['gold']}; border-radius: 10px; padding: 10px 18px;
+}}
+QPushButton.edit:hover {{ background: {C['gold_light']}; }}
+QPushButton.dangerSoft {{
+    background: #FDECEA; color: {C['red']}; font-weight: bold;
+    border: 1px solid #E8B4AE; border-radius: 10px; padding: 10px 18px;
+}}
+QPushButton.dangerSoft:hover {{ background: #FADBD8; }}
+QPushButton:disabled {{
+    background: #ECE7DA; color: #A39E8F; border: 1px solid {C['line']};
+}}
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTextEdit {{
     background: {C['white']}; border: 1px solid {C['line']}; border-radius: 9px;
     padding: 8px 10px; font-size: 16px; selection-background-color: {C['gold']};

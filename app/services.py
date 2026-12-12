@@ -66,7 +66,14 @@ def post_journal(con, entry_date, doc_type, doc_id, memo, user_id, lines):
 
 
 # ---------------------------------------------------------------- المستخدمون
-def create_user(con, username, password, role="cashier"):
+ROLES = ("manager", "cashier", "accountant", "store")
+
+
+def create_user(con, username, password, role="cashier", user_id=None):
+    if not username.strip():
+        raise BusinessError("اكتب اسم المستخدم")
+    if role not in ROLES:
+        raise BusinessError("دور غير معروف")
     if len(password) < 4:
         raise BusinessError("كلمة السر قصيرة — 4 خانات على الأقل")
     digest, salt = dbmod.hash_password(password)
@@ -77,7 +84,57 @@ def create_user(con, username, password, role="cashier"):
         )
     except sqlite3.IntegrityError:
         raise BusinessError("اسم المستخدم موجود أصلاً")
+    audit(con, user_id, "إضافة مستخدم", "user", cur.lastrowid,
+          f"{username.strip()} — {role}")
     return cur.lastrowid
+
+
+def _get_user(con, user_id):
+    row = con.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+    if not row:
+        raise BusinessError("المستخدم غير موجود")
+    return row
+
+
+def _active_managers(con):
+    return con.execute(
+        "SELECT COUNT(*) FROM users WHERE role='manager' AND active=1").fetchone()[0]
+
+
+def update_user_role(con, target_id, role, actor_id=None):
+    if role not in ROLES:
+        raise BusinessError("دور غير معروف")
+    target = _get_user(con, target_id)
+    if (target["role"] == "manager" and target["active"] and role != "manager"
+            and _active_managers(con) <= 1):
+        raise BusinessError("لا يمكن تغيير دور آخر مدير نشط — عيّن مديراً آخر أولاً")
+    con.execute("UPDATE users SET role=? WHERE id=?", (role, target_id))
+    audit(con, actor_id, "تعديل دور مستخدم", "user", target_id,
+          f"{target['username']}: {target['role']} ← {role}")
+
+
+def reset_user_password(con, target_id, new_password, actor_id=None):
+    target = _get_user(con, target_id)
+    if len(new_password or "") < 4:
+        raise BusinessError("كلمة السر قصيرة — 4 خانات على الأقل")
+    digest, salt = dbmod.hash_password(new_password)
+    con.execute("UPDATE users SET password_hash=?,salt=? WHERE id=?",
+                (digest, salt, target_id))
+    audit(con, actor_id, "إعادة تعيين كلمة سر", "user", target_id,
+          target["username"])
+
+
+def set_user_active(con, target_id, active, actor_id=None):
+    target = _get_user(con, target_id)
+    if not active and actor_id is not None and int(actor_id) == int(target_id):
+        raise BusinessError("لا يمكنك تعطيل حسابك بنفسك")
+    if (not active and target["role"] == "manager" and target["active"]
+            and _active_managers(con) <= 1):
+        raise BusinessError("لا يمكن تعطيل آخر مدير نشط — عيّن مديراً آخر أولاً")
+    con.execute("UPDATE users SET active=? WHERE id=?",
+                (1 if active else 0, target_id))
+    audit(con, actor_id, "تفعيل مستخدم" if active else "تعطيل مستخدم",
+          "user", target_id, target["username"])
 
 
 def authenticate(con, username, password):
@@ -123,6 +180,57 @@ def party_balance(con, party_id) -> int:
     return row[0]
 
 
+def update_party(con, party_id, name, kind="customer", phone="", area="",
+                 sale_type="retail", debt_ceiling=0, user_id=None):
+    """تعديل بطاقة الطرف فقط — الرصيد الافتتاحي قيد مرحّل لا يُعدَّل من هنا."""
+    if not name.strip():
+        raise BusinessError("اكتب اسم العميل/المورد")
+    if kind not in ("customer", "supplier", "both"):
+        raise BusinessError("نوع طرف غير معروف")
+    if debt_ceiling < 0:
+        raise BusinessError("سقف الدين لا يكون سالباً")
+    row = con.execute("SELECT * FROM parties WHERE id=?", (party_id,)).fetchone()
+    if not row:
+        raise BusinessError("العميل/المورد غير موجود")
+    con.execute(
+        "UPDATE parties SET name=?,kind=?,phone=?,area=?,sale_type=?,debt_ceiling=?"
+        " WHERE id=?",
+        (name.strip(), kind, phone.strip(), area.strip(), sale_type,
+         debt_ceiling, party_id))
+    audit(con, user_id, "تعديل طرف", "party", party_id,
+          f"{row['name']} ← {name.strip()}")
+
+
+def party_has_movements(con, party_id) -> bool:
+    return bool(
+        con.execute("SELECT 1 FROM invoices WHERE party_id=? LIMIT 1",
+                    (party_id,)).fetchone()
+        or con.execute("SELECT 1 FROM journal_lines WHERE party_id=? LIMIT 1",
+                       (party_id,)).fetchone())
+
+
+def delete_or_deactivate_party(con, party_id, user_id=None) -> str:
+    """حذف فعلي بلا حركات؛ تعطيل مع رصيد/حركات حفاظاً على التاريخ."""
+    row = con.execute("SELECT * FROM parties WHERE id=?", (party_id,)).fetchone()
+    if not row:
+        raise BusinessError("العميل/المورد غير موجود")
+    if party_balance(con, party_id) != 0 or party_has_movements(con, party_id):
+        con.execute("UPDATE parties SET active=0 WHERE id=?", (party_id,))
+        audit(con, user_id, "تعطيل طرف", "party", party_id, row["name"])
+        return "deactivated"
+    con.execute("DELETE FROM parties WHERE id=?", (party_id,))
+    audit(con, user_id, "حذف طرف", "party", party_id, row["name"])
+    return "deleted"
+
+
+def reactivate_party(con, party_id, user_id=None):
+    row = con.execute("SELECT name FROM parties WHERE id=?", (party_id,)).fetchone()
+    if not row:
+        raise BusinessError("العميل/المورد غير موجود")
+    con.execute("UPDATE parties SET active=1 WHERE id=?", (party_id,))
+    audit(con, user_id, "تفعيل طرف", "party", party_id, row["name"])
+
+
 # ---------------------------------------------------------------- الأصناف
 def item_stock(con, item_id) -> int:
     """رصيد المخزون بالوحدات الأساسية (ملي) — مشتق من الحركات."""
@@ -152,6 +260,10 @@ def add_item(con, code, name, group_id=None, warehouse_id=None, unit="قطعة",
              is_service=0, user_id=None, expiry_date=None):
     if not name.strip():
         raise BusinessError("اكتب اسم الصنف")
+    if min(cost, price_retail, price_wholesale1, price_wholesale2,
+           reorder_limit, opening_qty) < 0:
+        raise BusinessError("الأسعار والكميات لا تكون سالبة")
+    _validate_expiry(expiry_date)
     if not code.strip():
         code = next_item_code(con)
     try:
@@ -203,6 +315,116 @@ def add_item_barcode(con, item_id, barcode, unit_name="قطعة", pack_qty=1000,
     except sqlite3.IntegrityError:
         raise BusinessError("هذا الباركود مسجل أصلاً")
     return cur.lastrowid
+
+
+def _validate_expiry(expiry_date):
+    if expiry_date:
+        try:
+            datetime.date.fromisoformat(expiry_date)
+        except ValueError:
+            raise BusinessError("تاريخ انتهاء الصلاحية غير صحيح — اكتبه هكذا: 2026-12-31")
+
+
+def update_item(con, item_id, code, name, group_id=None, unit="قطعة", cost=0,
+                price_retail=0, price_wholesale1=0, price_wholesale2=0,
+                reorder_limit=0, expiry_date=None, alt_barcodes=None,
+                user_id=None):
+    """تعديل بطاقة الصنف بحفظ صريح. كمية المخزون لا تُمس هنا أبداً
+    (تسوية جرد فقط)، والتكلفة متوسط مرجح لا يتغير مع وجود مخزون."""
+    if not name.strip():
+        raise BusinessError("اكتب اسم الصنف")
+    if min(cost, price_retail, price_wholesale1, price_wholesale2,
+           reorder_limit) < 0:
+        raise BusinessError("الأسعار وحد الطلب لا تكون سالبة")
+    _validate_expiry(expiry_date)
+    if not code.strip():
+        raise BusinessError("اكتب كود الصنف")
+    if min(cost, price_retail, price_wholesale1, price_wholesale2,
+           reorder_limit) < 0:
+        raise BusinessError("الأسعار وحد الطلب لا تكون سالبة")
+    _validate_expiry(expiry_date)
+    row = con.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone()
+    if not row:
+        raise BusinessError("الصنف غير موجود")
+    code = code.strip()
+    clash = con.execute("SELECT name FROM items WHERE code=? AND id<>?",
+                        (code, item_id)).fetchone()
+    if clash:
+        raise BusinessError(f"هذا الكود مسجل أصلاً لصنف «{clash['name']}»")
+    alts = []
+    for b in (alt_barcodes or []):
+        b = (b or "").strip()
+        if b and b not in alts:
+            alts.append(b)
+    for b in alts:
+        if b == code:
+            raise BusinessError("الباركود البديل لا يكون نفس كود الصنف")
+        other = con.execute(
+            "SELECT i.name FROM item_barcodes b JOIN items i ON i.id=b.item_id"
+            " WHERE b.barcode=? AND b.item_id<>?", (b, item_id)).fetchone()
+        if other:
+            raise BusinessError(f"الباركود البديل «{b}» مسجل أصلاً لصنف «{other['name']}»")
+        if con.execute("SELECT 1 FROM items WHERE code=? AND id<>?",
+                       (b, item_id)).fetchone():
+            raise BusinessError(f"الباركود البديل «{b}» هو كود صنف آخر أصلاً")
+    if cost != row["cost_avg"] and item_stock(con, item_id) != 0:
+        raise BusinessError(
+            "لا يمكن تغيير التكلفة والمخزون موجود: التكلفة متوسط مرجح "
+            "تتغير بفواتير الشراء، وتغييرها يدوياً يلخبط قيمة المخزون")
+    con.execute(
+        "UPDATE items SET code=?,name=?,group_id=?,unit=?,cost_avg=?,"
+        "price_retail=?,price_wholesale1=?,price_wholesale2=?,reorder_limit=?,"
+        "expiry_date=? WHERE id=?",
+        (code, name.strip(), group_id, unit, cost, price_retail,
+         price_wholesale1, price_wholesale2, reorder_limit, expiry_date, item_id))
+    if alt_barcodes is not None:
+        existing = {r["barcode"]: r for r in con.execute(
+            "SELECT * FROM item_barcodes WHERE item_id=?", (item_id,))}
+        for b in existing:
+            if b not in alts:
+                con.execute("DELETE FROM item_barcodes WHERE item_id=? AND barcode=?",
+                            (item_id, b))
+        for b in alts:
+            if b not in existing:
+                con.execute(
+                    "INSERT INTO item_barcodes(item_id,barcode,unit_name,pack_qty,price)"
+                    " VALUES(?,?,?,?,?)", (item_id, b, unit, 1000, price_retail))
+    audit(con, user_id, "تعديل صنف", "item", item_id,
+          f"{row['name']} ({row['code']}) ← {name.strip()} ({code})")
+
+
+def item_has_movements(con, item_id) -> bool:
+    return bool(
+        con.execute("SELECT 1 FROM stock_moves WHERE item_id=? LIMIT 1",
+                    (item_id,)).fetchone()
+        or con.execute("SELECT 1 FROM invoice_lines WHERE item_id=? LIMIT 1",
+                       (item_id,)).fetchone())
+
+
+def delete_or_deactivate_item(con, item_id, user_id=None) -> str:
+    """حذف فعلي بلا حركات؛ تعطيل مع حركات فيختفي من البيع ويبقى تاريخه."""
+    row = con.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone()
+    if not row:
+        raise BusinessError("الصنف غير موجود")
+    if item_has_movements(con, item_id):
+        con.execute("UPDATE items SET active=0 WHERE id=?", (item_id,))
+        audit(con, user_id, "تعطيل صنف", "item", item_id,
+              f"{row['name']} ({row['code']})")
+        return "deactivated"
+    con.execute("DELETE FROM item_barcodes WHERE item_id=?", (item_id,))
+    con.execute("DELETE FROM items WHERE id=?", (item_id,))
+    audit(con, user_id, "حذف صنف", "item", item_id,
+          f"{row['name']} ({row['code']})")
+    return "deleted"
+
+
+def reactivate_item(con, item_id, user_id=None):
+    row = con.execute("SELECT name,code FROM items WHERE id=?", (item_id,)).fetchone()
+    if not row:
+        raise BusinessError("الصنف غير موجود")
+    con.execute("UPDATE items SET active=1 WHERE id=?", (item_id,))
+    audit(con, user_id, "تفعيل صنف", "item", item_id,
+          f"{row['name']} ({row['code']})")
 
 
 def find_by_barcode(con, barcode):
@@ -498,6 +720,33 @@ def record_revenue(con, amount, memo, user_id=None, move_date=None):
                  [("1010", amount, 0, None), ("4030", 0, amount, None)])
     _cash_move(con, "in", amount, "revenue", None, None, user_id, memo, move_date)
     audit(con, user_id, "إيراد", None, None, memo)
+
+
+def reverse_expense_revenue(con, cash_move_id, reason, user_id=None):
+    """تصحيح مصروف/إيراد مرحّل بقيد عكسي موثق — لا تعديل ولا حذف للأصل."""
+    if not (reason or "").strip():
+        raise BusinessError("اكتب سبب القيد العكسي — التوثيق إلزامي")
+    move = con.execute("SELECT * FROM cash_moves WHERE id=?",
+                       (cash_move_id,)).fetchone()
+    if not move or move["kind"] not in ("expense", "revenue"):
+        raise BusinessError("القيد العكسي للمصروفات والإيرادات المستقلة فقط")
+    if con.execute("SELECT 1 FROM audit_log WHERE action='قيد عكسي'"
+                   " AND entity='cash_move' AND entity_id=?",
+                   (cash_move_id,)).fetchone():
+        raise BusinessError("هذه الحركة عُكست أصلاً من قبل")
+    amount = move["amount"]
+    memo = f"قيد عكسي لحركة #{cash_move_id}: {reason.strip()}"
+    if move["kind"] == "expense":
+        post_journal(con, today(), "reversal", cash_move_id, memo, user_id,
+                     [("1010", amount, 0, None), ("5020", 0, amount, None)])
+        _cash_move(con, "in", amount, "reversal", "cash_move", cash_move_id,
+                   user_id, memo)
+    else:
+        post_journal(con, today(), "reversal", cash_move_id, memo, user_id,
+                     [("4030", amount, 0, None), ("1010", 0, amount, None)])
+        _cash_move(con, "out", amount, "reversal", "cash_move", cash_move_id,
+                   user_id, memo)
+    audit(con, user_id, "قيد عكسي", "cash_move", cash_move_id, reason.strip())
 
 
 def cashbox_balance(con, cashbox="main") -> int:

@@ -51,6 +51,33 @@ def ghost_btn(text):
     return b
 
 
+def edit_btn(text="تعديل"):
+    b = QPushButton(text)
+    b.setProperty("class", "edit")
+    b.setCursor(Qt.PointingHandCursor)
+    return b
+
+
+def danger_btn(text="حذف"):
+    b = QPushButton(text)
+    b.setProperty("class", "dangerSoft")
+    b.setCursor(Qt.PointingHandCursor)
+    return b
+
+
+def error_label():
+    lbl = QLabel("")
+    lbl.setProperty("class", "bad")
+    lbl.setWordWrap(True)
+    lbl.hide()
+    return lbl
+
+
+def set_inline_error(lbl, message):
+    lbl.setText(str(message))
+    lbl.show()
+
+
 def make_table(headers, widths=None):
     table = QTableWidget(0, len(headers))
     table.setHorizontalHeaderLabels(headers)
