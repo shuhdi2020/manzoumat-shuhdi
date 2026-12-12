@@ -3,7 +3,7 @@
 import datetime
 import os
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QPushButton,
     QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
@@ -708,7 +708,7 @@ class PurchasesPage(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 16, 20, 16)
         root.setSpacing(12)
-        root.addLayout(W.title("المشتريات", "امسح الباركود أو ابحث — قبل الترحيل: ضغط مزدوج على سطر لتعديله، و✗ لحذفه"))
+        root.addLayout(W.title("المشتريات", "امسح الباركود أو ابحث — عدّل الكمية والتكلفة داخل الخلية نفسها، و✗ لحذف السطر"))
         top = QHBoxLayout()
         self.search = QLineEdit()
         self.search.setPlaceholderText("باركود / كود / اسم الصنف…")
@@ -727,7 +727,12 @@ class PurchasesPage(QWidget):
                                   [260, 110, 140, 130, 60])
         self.table.cellClicked.connect(
             lambda r, c: (self.lines.pop(r), self.refresh_table()) if c == 4 and r < len(self.lines) else None)
-        self.table.cellDoubleClicked.connect(lambda r, c: self.edit_line(r))
+        self._refreshing = False
+        self._delegate = W.InlineNumberDelegate(self.table)
+        self.table.setItemDelegate(self._delegate)
+        self.table.itemChanged.connect(self.on_item_changed)
+        self._delegate.committed.connect(self._after_inline_commit)
+        self._delegate.cancelled.connect(lambda r, c: self.refresh_table())
         body.addWidget(self.table, 3)
         side = QVBoxLayout()
         side.setSpacing(10)
@@ -807,57 +812,62 @@ class PurchasesPage(QWidget):
                 W.show_error(dlg, "أرقام غير صحيحة")
                 return
             self.lines.append({"item_id": item["id"], "name": item["name"],
-                               "qty": q, "unit_cost": c})
+                               "qty": q, "unit_cost": c, "orig_cost": c})
             self.refresh_table()
             dlg.accept()
         save.clicked.connect(do)
         dlg.exec()
 
-    def edit_line(self, row):
-        if not (0 <= row < len(self.lines)):
+    def on_item_changed(self, item):
+        if self._refreshing:
             return
+        row, col = item.row(), item.column()
+        if col not in (1, 2) or not (0 <= row < len(self.lines)):
+            return
+        text = item.text().strip().replace(",", "")
+        try:
+            value = float(text)
+        except ValueError:
+            value = None
         line = self.lines[row]
-        dlg = QDialog(self)
-        dlg.setWindowTitle(f"تعديل سطر — {line['name']}")
-        form = QFormLayout(dlg)
-        qty = W.money_input()
-        qty.setText(fmt_qty(line["qty"]))
-        cost = W.money_input()
-        cost.setText(fmt_money(line["unit_cost"]))
-        form.addRow("الكمية", qty)
-        form.addRow("تكلفة الوحدة", cost)
-        error = W.error_label()
-        form.addRow(error)
-        save = W.primary_btn("حفظ التعديل")
-        cancel = W.ghost_btn("إلغاء")
-        cancel.clicked.connect(dlg.reject)
-        btns = QHBoxLayout()
-        btns.addWidget(save)
-        btns.addWidget(cancel)
-        form.addRow(btns)
-
-        def do_save():
-            try:
-                q, c = W.read_qty(qty), W.read_money(cost)
-                if q <= 0 or c < 0:
-                    raise ValueError("الكمية أكبر من صفر والتكلفة لا تكون سالبة")
-            except ValueError as exc:
-                W.set_inline_error(error, exc)
+        if col == 1:
+            if value is None or value <= 0:
+                QTimer.singleShot(0, lambda: (
+                    W.show_error(self, "الكمية يجب أن تكون أكبر من صفر"),
+                    self.refresh_table()))
                 return
-            line["qty"], line["unit_cost"] = q, c
-            self.refresh_table()
-            dlg.accept()
-        save.clicked.connect(do_save)
-        dlg.exec()
+            line["qty"] = int(round(value * 1000))
+        else:
+            if value is None or value < 0:
+                QTimer.singleShot(0, lambda: (
+                    W.show_error(self, "التكلفة لا تكون سالبة"),
+                    self.refresh_table()))
+                return
+            from ..config import to_minor
+            line["unit_cost"] = to_minor(value)
+        QTimer.singleShot(0, self.refresh_table)
+
+    def _after_inline_commit(self, row, col):
+        def move():
+            if col == 1 and row < len(self.lines):
+                self.table.setCurrentCell(row, 2)
+                self.table.editItem(self.table.item(row, 2))
+            else:
+                self.search.setFocus()
+                self.search.selectAll()
+        QTimer.singleShot(30, move)
 
     def refresh_table(self):
+        self._refreshing = True
         self.table.setRowCount(len(self.lines))
         total = 0
         for i, l in enumerate(self.lines):
-            value = round(l["qty"] * l["unit_cost"] / 1000)
+            value = svc.invoice_line_total(l["qty"], l["unit_cost"])
             total += value
             W.set_row(self.table, i, [l["name"], fmt_qty(l["qty"]),
                                       fmt_money(l["unit_cost"]), fmt_money(value), "✗"])
+        W.make_cells_editable(self.table, (1, 2))
+        self._refreshing = False
         self.total_label.setText(fmt_money(total))
 
     def clear(self):
@@ -876,11 +886,17 @@ class PurchasesPage(QWidget):
             if self.mode.currentData() == "purchase":
                 _, number = svc.post_purchase(
                     self.con, lines, party_id=self.supplier.currentData(), paid=paid,
-                    extra_cost=W.read_money(self.extra), user_id=self.user["id"])
+                    extra_cost=W.read_money(self.extra),
+                    notes=svc.price_override_notes(
+                        self.lines, "unit_cost", "orig_cost", "تعديل تكلفة") or None,
+                    user_id=self.user["id"])
             else:
                 _, number = svc.post_purchase_return(
                     self.con, lines, party_id=self.supplier.currentData(),
-                    received_back=paid, user_id=self.user["id"])
+                    received_back=paid,
+                    notes=svc.price_override_notes(
+                        self.lines, "unit_cost", "orig_cost", "تعديل تكلفة") or None,
+                    user_id=self.user["id"])
             self.con.commit()
         except (svc.BusinessError, ValueError) as exc:
             self.con.rollback()

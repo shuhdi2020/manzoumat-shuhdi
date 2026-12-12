@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """نقطة البيع والترجيع — سرعة وبساطة، باركود أو بحث بالاسم."""
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QVBoxLayout, QWidget,
@@ -25,7 +25,7 @@ class PosPage(QWidget):
         root.setSpacing(12)
         root.addLayout(W.title(
             "نقطة البيع" if self.mode == "sale" else "ترجيع مبيعات",
-            "امسح الباركود أو ابحث بالاسم — قبل الترحيل: ضغط مزدوج على سطر لتعديله، و✗ لحذفه"))
+            "امسح الباركود أو ابحث بالاسم — عدّل الكمية والسعر داخل الخلية نفسها، و✗ لحذف السطر"))
 
         top = QHBoxLayout()
         self.search = QLineEdit()
@@ -47,7 +47,16 @@ class PosPage(QWidget):
         self.table = W.make_table(
             ["الصنف", "الكمية", "السعر", "القيمة", ""], [260, 110, 110, 130, 60])
         self.table.cellClicked.connect(self.on_cell)
-        self.table.cellDoubleClicked.connect(lambda r, c: self.edit_line(r))
+        self._refreshing = False
+        self._delegate = W.InlineNumberDelegate(self.table)
+        self.table.setItemDelegate(self._delegate)
+        self.table.itemChanged.connect(self.on_item_changed)
+        self._delegate.committed.connect(self._after_inline_commit)
+        self._delegate.cancelled.connect(lambda r, c: self.refresh_table())
+        self.stock_warn = QLabel("")
+        self.stock_warn.setProperty("class", "warn")
+        self.stock_warn.setWordWrap(True)
+        self.stock_warn.hide()
         body.addWidget(self.table, 3)
 
         side = QVBoxLayout()
@@ -86,6 +95,7 @@ class PosPage(QWidget):
         side.addStretch()
         body.addLayout(side, 1)
         root.addLayout(body)
+        root.addWidget(self.stock_warn)
 
     # ------------------------------------------------------------- البيانات
     def refresh_parties(self):
@@ -153,53 +163,84 @@ class PosPage(QWidget):
             del self.lines[row]
             self.refresh_table()
 
-    def edit_line(self, row):
-        if not (0 <= row < len(self.lines)):
+    def on_item_changed(self, item):
+        if self._refreshing:
             return
+        row, col = item.row(), item.column()
+        if col not in (1, 2) or not (0 <= row < len(self.lines)):
+            return
+        text = item.text().strip().replace(",", "")
+        try:
+            value = float(text)
+        except ValueError:
+            value = None
         line = self.lines[row]
-        dlg = QDialog(self)
-        dlg.setWindowTitle(f"تعديل سطر — {line['name']}")
-        form = QFormLayout(dlg)
-        qty = W.money_input()
-        qty.setText(fmt_qty(line["qty"]))
-        price = W.money_input()
-        price.setText(fmt_money(line["unit_price"]))
-        form.addRow("الكمية", qty)
-        form.addRow("السعر", price)
-        error = W.error_label()
-        form.addRow(error)
-        save = W.primary_btn("حفظ التعديل")
-        cancel = W.ghost_btn("إلغاء")
-        cancel.clicked.connect(dlg.reject)
-        btns = QHBoxLayout()
-        btns.addWidget(save)
-        btns.addWidget(cancel)
-        form.addRow(btns)
-
-        def do_save():
-            try:
-                q, pr = W.read_qty(qty), W.read_money(price)
-                if q <= 0 or pr < 0:
-                    raise ValueError("الكمية أكبر من صفر والسعر لا يكون سالباً")
-            except ValueError as exc:
-                W.set_inline_error(error, exc)
+        if col == 1:
+            if value is None or value <= 0:
+                QTimer.singleShot(0, lambda: (
+                    W.show_error(self, "الكمية يجب أن تكون أكبر من صفر"),
+                    self.refresh_table()))
                 return
-            line["qty"], line["unit_price"] = q, pr
-            self.refresh_table()
-            dlg.accept()
-        save.clicked.connect(do_save)
-        dlg.exec()
+            line["qty"] = int(round(value * 1000))
+        else:
+            if value is None or value < 0:
+                QTimer.singleShot(0, lambda: (
+                    W.show_error(self, "السعر لا يكون سالباً"),
+                    self.refresh_table()))
+                return
+            from ..config import to_minor
+            line["unit_price"] = to_minor(value)
+        QTimer.singleShot(0, self.refresh_table)
+
+    def _after_inline_commit(self, row, col):
+        # Enter في الكمية ينقل للسعر، وفي السعر يرجع للبحث
+        def move():
+            if col == 1 and row < len(self.lines):
+                self.table.setCurrentCell(row, 2)
+                self.table.editItem(self.table.item(row, 2))
+            else:
+                self.search.setFocus()
+                self.search.selectAll()
+        QTimer.singleShot(30, move)
+
+    def _check_stock_warning(self):
+        if self.mode != "sale":
+            self.stock_warn.hide()
+            return
+        wanted = {}
+        for line in self.lines:
+            wanted[line["item_id"]] = wanted.get(line["item_id"], 0) + line["qty"]
+        msgs = []
+        for item_id, qty in wanted.items():
+            item = self.con.execute(
+                "SELECT name,is_service FROM items WHERE id=?", (item_id,)).fetchone()
+            if item and not item["is_service"]:
+                stock = svc.item_stock(self.con, item_id)
+                if qty > stock:
+                    msgs.append(f"«{item['name']}» المطلوب {fmt_qty(qty)} "
+                                f"والمخزون {fmt_qty(stock)}")
+        if msgs:
+            self.stock_warn.setText("⚠ الكمية تتجاوز المخزون: " + "؛ ".join(msgs))
+            self.stock_warn.show()
+        else:
+            self.stock_warn.hide()
 
     def refresh_table(self):
+        self._refreshing = True
         self.table.setRowCount(len(self.lines))
         for i, line in enumerate(self.lines):
             W.set_row(self.table, i, [
                 line["name"], fmt_qty(line["qty"]), fmt_money(line["unit_price"]),
-                fmt_money(round(line["qty"] * line["unit_price"] / 1000)), "✗"])
+                fmt_money(svc.invoice_line_total(line["qty"], line["unit_price"])),
+                "✗"])
+        W.make_cells_editable(self.table, (1, 2))
+        self._refreshing = False
         self.refresh_totals()
+        self._check_stock_warning()
 
     def totals(self):
-        subtotal = sum(round(l["qty"] * l["unit_price"] / 1000) for l in self.lines)
+        subtotal = sum(svc.invoice_line_total(l["qty"], l["unit_price"])
+                       for l in self.lines)
         discount = W.read_money(self.discount_edit) if self.mode == "sale" else 0
         return subtotal, discount, subtotal - discount
 
@@ -243,13 +284,16 @@ class PosPage(QWidget):
                     self.con,
                     [(l["item_id"], l["qty"], l["unit_price"]) for l in self.lines],
                     party_id=party_id, paid=paid, discount=discount,
+                    notes=svc.price_override_notes(self.lines) or None,
                     user_id=self.user["id"])
             else:
                 inv_id, number = svc.post_sale_return(
                     self.con,
                     [(l["item_id"], l["qty"], l["unit_price"], l["unit_cost"])
                      for l in self.lines],
-                    party_id=party_id, paid_back=paid, user_id=self.user["id"])
+                    party_id=party_id, paid_back=paid,
+                    notes=svc.price_override_notes(self.lines) or None,
+                    user_id=self.user["id"])
             self.con.commit()
         except (svc.BusinessError, ValueError) as exc:
             self.con.rollback()
@@ -270,6 +314,7 @@ class PosPage(QWidget):
                 self.con,
                 [(l["item_id"], l["qty"], l["unit_price"]) for l in self.lines],
                 party_id=self.party_combo.currentData(), held=True,
+                notes=svc.price_override_notes(self.lines) or None,
                 user_id=self.user["id"])
             self.con.commit()
         except svc.BusinessError as exc:
@@ -319,7 +364,8 @@ class PosPage(QWidget):
             inv = state["held"][row]
             self.lines = [{
                 "item_id": l["item_id"], "name": l["name"], "qty": l["qty"],
-                "unit_price": l["unit_price"], "unit_cost": l["cost_avg"],
+                "unit_price": l["unit_price"], "orig_price": l["unit_price"],
+                "unit_cost": l["cost_avg"],
             } for l in svc.held_lines(self.con, inv["id"])]
             svc.delete_held(self.con, inv["id"], self.user["id"])
             self.con.commit()

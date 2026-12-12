@@ -154,3 +154,55 @@ def balance_words(balance_minor: int) -> str:
     if balance_minor < 0:
         return f"له عند المحل {fmt_money(-balance_minor)}"
     return "مسدد — لا عليه ولا له"
+
+
+from PySide6.QtCore import QEvent, Signal
+from PySide6.QtWidgets import QStyledItemDelegate
+
+
+class InlineNumberDelegate(QStyledItemDelegate):
+    """تحرير داخل الخلية: Enter يثبت وينقل، Esc يلغي ويرجع للقيمة."""
+    committed = Signal(int, int)
+    cancelled = Signal(int, int)
+
+    def createEditor(self, parent, option, index):
+        editor = QLineEdit(parent)
+        editor.setAlignment(Qt.AlignCenter)
+        editor.setProperty("inline_row", index.row())
+        editor.setProperty("inline_col", index.column())
+        editor.installEventFilter(self)
+        return editor
+
+    def eventFilter(self, editor, event):
+        if event.type() == QEvent.KeyPress:
+            row = editor.property("inline_row")
+            col = editor.property("inline_col")
+            if event.key() in (Qt.Key_Return, Qt.Key_Enter):
+                self.commitData.emit(editor)
+                self.closeEditor.emit(editor, QStyledItemDelegate.NoHint)
+                self.committed.emit(row, col)
+                return True
+            if event.key() == Qt.Key_Escape:
+                self.closeEditor.emit(
+                    editor, QStyledItemDelegate.RevertModelCache)
+                self.cancelled.emit(row, col)
+                return True
+        return super().eventFilter(editor, event)
+
+
+def make_cells_editable(table, editable_cols):
+    """يجعل خلايا أعمدة محددة فقط قابلة للتحرير في محلها."""
+    from PySide6.QtWidgets import QAbstractItemView
+    table.setEditTriggers(
+        QAbstractItemView.DoubleClicked
+        | QAbstractItemView.SelectedClicked
+        | QAbstractItemView.EditKeyPressed)
+    for r in range(table.rowCount()):
+        for c in range(table.columnCount()):
+            item = table.item(r, c)
+            if item is None:
+                continue
+            if c in editable_cols:
+                item.setFlags(item.flags() | Qt.ItemIsEditable)
+            else:
+                item.setFlags(item.flags() & ~Qt.ItemIsEditable)

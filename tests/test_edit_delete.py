@@ -144,3 +144,16 @@ class EditDeleteTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class InlineLineEditTest(unittest.TestCase):
+    def test_recalculation_and_override_notes(self):
+        # سطر meat: كمية 1 × 600 ثم تعديل داخل الخلية إلى 3 × 650
+        self.assertEqual(svc.invoice_line_total(1_000, M(600)), M(600))
+        self.assertEqual(svc.invoice_line_total(3_000, M(650)), M(1950))
+        lines = [{"name": "meat", "qty": 3_000, "unit_price": M(650),
+                  "orig_price": M(600)}]
+        notes = svc.price_override_notes(lines)
+        self.assertIn("تعديل سعر: meat من 600 إلى 650", notes)
+        lines[0]["unit_price"] = M(600)
+        self.assertEqual(svc.price_override_notes(lines), "")

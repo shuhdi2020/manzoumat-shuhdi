@@ -1124,3 +1124,20 @@ def close_period(con, close_date, user_id=None):
     con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('period_closed_until',?)",
                 (close_date,))
     audit(con, user_id, "إغلاق فترة", None, None, close_date)
+
+
+# ---------------------------------------------------------------- سطور الفواتير
+def invoice_line_total(qty_milli, unit_price) -> int:
+    return round(qty_milli * unit_price / 1000)
+
+
+def price_override_notes(lines, price_key="unit_price", orig_key="orig_price",
+                         label="تعديل سعر") -> str:
+    """توثيق تعديل سعر/تكلفة سطر فاتورة عن سعر الصنف الأساسي."""
+    notes = []
+    for line in lines:
+        orig = line.get(orig_key)
+        if orig is not None and line.get(price_key) != orig:
+            notes.append(f"{label}: {line['name']} من {orig // 1000} إلى "
+                         f"{line[price_key] // 1000}")
+    return "؛ ".join(notes)
