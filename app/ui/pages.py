@@ -975,11 +975,13 @@ class ExpensesPage(QWidget):
     def __init__(self, con, user):
         super().__init__()
         self.con, self.user = con, user
+        self._ids, self._kinds, self._status = [], [], []
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 16, 20, 16)
         root.setSpacing(12)
-        root.addLayout(W.title("المصروفات والإيرادات",
-                               "المرحّل لا يُعدَّل ولا يُحذف — التصحيح بقيد عكسي موثق السبب"))
+        root.addLayout(W.title(
+            "المصروفات والإيرادات",
+            "اختر حركة ثم عدّل أو احذف — التصحيح بقيد عكسي موثق ولا يمسح التاريخ"))
         form = QFormLayout()
         self.kind = QComboBox()
         self.kind.addItem("مصروف", "expense")
@@ -994,13 +996,23 @@ class ExpensesPage(QWidget):
         save = W.primary_btn("تسجيل")
         save.clicked.connect(self.save)
         root.addWidget(save)
-        root.addWidget(QLabel("حركات الصندوق اليوم"))
-        self.table = W.make_table(["النوع", "المبلغ", "البيان"], [220, 160, 340])
-        self.table.itemSelectionChanged.connect(self._sync_reverse)
+        root.addWidget(QLabel("حركات الصندوق — الأحدث أولاً"))
+        self.table = W.make_table(
+            ["التاريخ", "النوع", "المبلغ", "البيان", "الحالة"],
+            [130, 180, 150, 360, 110])
+        self.table.itemSelectionChanged.connect(self._sync_buttons)
+        self.table.cellDoubleClicked.connect(lambda r, c: self.edit_selected())
         root.addWidget(self.table)
-        self.reverse_btn = W.edit_btn("تصحيح بقيد عكسي")
-        self.reverse_btn.clicked.connect(self.reverse_selected)
-        root.addWidget(self.reverse_btn)
+        btns = QHBoxLayout()
+        self.edit_btn = W.edit_btn("تعديل")
+        self.edit_btn.clicked.connect(self.edit_selected)
+        btns.addWidget(self.edit_btn)
+        self.delete_btn = W.danger_btn("حذف")
+        self.delete_btn.clicked.connect(self.delete_selected)
+        btns.addWidget(self.delete_btn)
+        btns.addStretch()
+        root.addLayout(btns)
+        self._sync_buttons()
 
     def save(self):
         try:
@@ -1020,38 +1032,101 @@ class ExpensesPage(QWidget):
         self.memo.clear()
         self.refresh()
 
-    def _sync_reverse(self):
+    def _selected_id(self):
         row = self.table.currentRow()
-        kinds = getattr(self, "_kinds", [])
-        self.reverse_btn.setEnabled(
-            0 <= row < len(kinds) and kinds[row] in ("expense", "revenue"))
+        return self._ids[row] if 0 <= row < len(self._ids) else None
 
-    def reverse_selected(self):
+    def _sync_buttons(self):
         row = self.table.currentRow()
-        if not (0 <= row < len(getattr(self, "_ids", []))):
-            return
-        move_id = self._ids[row]
+        ok = (0 <= row < len(self._ids)
+              and self._kinds[row] in ("expense", "revenue")
+              and not self._status[row])
+        self.edit_btn.setEnabled(ok)
+        self.delete_btn.setEnabled(ok)
+
+    def _dialog(self, title):
         dlg = QDialog(self)
-        dlg.setWindowTitle("تصحيح بقيد عكسي")
-        dlg.setMinimumWidth(420)
+        dlg.setWindowTitle(title)
+        dlg.setMinimumWidth(440)
         form = QFormLayout(dlg)
-        reason = QLineEdit()
-        reason.setPlaceholderText("سبب التصحيح (إلزامي)")
-        form.addRow("السبب", reason)
+        return dlg, form
+
+    @staticmethod
+    def _dialog_buttons(form, save_text):
         error = W.error_label()
         form.addRow(error)
-        save = W.primary_btn("تنفيذ القيد العكسي")
+        save = W.primary_btn(save_text)
         cancel = W.ghost_btn("إلغاء")
-        cancel.clicked.connect(dlg.reject)
         btns = QHBoxLayout()
         btns.addWidget(save)
         btns.addWidget(cancel)
         form.addRow(btns)
+        return error, save, cancel
+
+    def edit_selected(self):
+        move_id = self._selected_id()
+        if move_id is None or not self.edit_btn.isEnabled():
+            return
+        move = self.con.execute("SELECT * FROM cash_moves WHERE id=?",
+                                (move_id,)).fetchone()
+        dlg, form = self._dialog("تعديل حركة")
+        kind = QComboBox()
+        kind.addItem("مصروف", "expense")
+        kind.addItem("إيراد آخر", "revenue")
+        kind.setCurrentIndex(0 if move["kind"] == "expense" else 1)
+        amount = W.money_input()
+        amount.setText(fmt_money(move["amount"]))
+        memo = QLineEdit(move["notes"] or "")
+        date = QLineEdit(move["move_date"])
+        date.setPlaceholderText("سنة-شهر-يوم")
+        form.addRow("النوع", kind)
+        form.addRow("المبلغ", amount)
+        form.addRow("البيان", memo)
+        form.addRow("التاريخ", date)
+        note = QLabel("الحفظ يلغي الأصل بقيد عكسي ويسجل قيداً مصححاً مرتبطاً به، "
+                      "فيبقى التاريخ كاملاً وتتحدث الصندوق والتقارير بدقة.")
+        note.setWordWrap(True)
+        note.setProperty("class", "hint")
+        form.addRow(note)
+        error, save, cancel = self._dialog_buttons(form, "حفظ التعديل")
+        cancel.clicked.connect(dlg.reject)
 
         def do_save():
             try:
-                svc.reverse_expense_revenue(self.con, move_id, reason.text(),
-                                            user_id=self.user["id"])
+                svc.edit_expense_revenue(
+                    self.con, move_id, W.read_money(amount), memo.text(),
+                    date.text().strip(), kind=kind.currentData(),
+                    user_id=self.user["id"])
+                self.con.commit()
+            except (svc.BusinessError, ValueError) as exc:
+                self.con.rollback()
+                W.set_inline_error(error, exc)
+                return
+            dlg.accept()
+            self.refresh()
+        save.clicked.connect(do_save)
+        date.returnPressed.connect(do_save)
+        dlg.exec()
+
+    def delete_selected(self):
+        move_id = self._selected_id()
+        if move_id is None or not self.delete_btn.isEnabled():
+            return
+        dlg, form = self._dialog("حذف حركة")
+        note = QLabel("الحذف هنا إلغاء بقيد عكسي موثق السبب: تظهر الحركة «ملغاة» "
+                      "في القائمة ويبقى أصلها في السجل، ولا يمكن تعديلها أو حذفها مرة ثانية.")
+        note.setWordWrap(True)
+        form.addRow(note)
+        reason = QLineEdit()
+        reason.setPlaceholderText("سبب الحذف (إلزامي)")
+        form.addRow("السبب", reason)
+        error, save, cancel = self._dialog_buttons(form, "حذف بقيد عكسي")
+        cancel.clicked.connect(dlg.reject)
+
+        def do_delete():
+            try:
+                svc.delete_expense_revenue(self.con, move_id, reason.text(),
+                                           user_id=self.user["id"])
                 self.con.commit()
             except svc.BusinessError as exc:
                 self.con.rollback()
@@ -1059,7 +1134,8 @@ class ExpensesPage(QWidget):
                 return
             dlg.accept()
             self.refresh()
-        save.clicked.connect(do_save)
+        save.clicked.connect(do_delete)
+        reason.returnPressed.connect(do_delete)
         dlg.exec()
 
     def refresh(self):
@@ -1068,19 +1144,23 @@ class ExpensesPage(QWidget):
                     "payment_in": "استلام مبلغ", "payment_out": "صرف مبلغ",
                     "expense": "مصروف", "revenue": "إيراد",
                     "adjust": "تسوية فرق", "reversal": "قيد عكسي",
-                    "day_close_deposit": "إيداع تسكير"}
+                    "day_close_deposit": "إيداع تسكير", "payroll": "مرتبات"}
         rows = self.con.execute(
-            "SELECT * FROM cash_moves WHERE move_date=? ORDER BY id DESC",
-            (svc.today(),)).fetchall()
+            "SELECT * FROM cash_moves ORDER BY id DESC LIMIT 100").fetchall()
         self._ids = [r["id"] for r in rows]
         self._kinds = [r["kind"] for r in rows]
+        self._status = [svc.expense_revenue_status(self.con, r["id"])
+                        if r["kind"] in ("expense", "revenue") else "—"
+                        for r in rows]
         self.table.setRowCount(len(rows))
         for i, r in enumerate(rows):
             sign = "+" if r["direction"] == "in" else "−"
-            W.set_row(self.table, i, [kinds_ar.get(r["kind"], r["kind"]),
+            W.set_row(self.table, i, [r["move_date"],
+                                      kinds_ar.get(r["kind"], r["kind"]),
                                       f"{sign} {fmt_money(r['amount'])}",
-                                      r["notes"] or "—"])
-        self._sync_reverse()
+                                      r["notes"] or "—",
+                                      self._status[i] or "سارية"])
+        self._sync_buttons()
 
 
 class ReportsPage(QWidget):

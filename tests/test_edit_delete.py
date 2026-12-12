@@ -141,6 +141,87 @@ class EditDeleteTest(unittest.TestCase):
             svc.reverse_expense_revenue(con, move_id, "مرة أخرى", user_id=uid)
         self.assertEqual(svc.integrity_check(con), [])
 
+    def test_edit_expense_reversal_and_corrected(self):
+        con, uid = self.con, self.uid
+        svc.record_revenue(con, M(1000), "رأس مال", user_id=uid)
+        move_id = svc.record_expense(con, M(200), "نقل", user_id=uid)
+        self.assertEqual(svc.cashbox_balance(con), M(800))
+        new_id = svc.edit_expense_revenue(
+            con, move_id, M(150), "نقل بضاعة", svc.today(), user_id=uid)
+        # الصندوق والتقارير بالمبلغ المصحح، والأصل والعكسي باقيان
+        self.assertEqual(svc.cashbox_balance(con), M(850))
+        self.assertEqual(svc.expense_revenue_status(con, move_id), "مصححة")
+        self.assertEqual(svc.expense_revenue_status(con, new_id), "")
+        kinds = [r[0] for r in con.execute(
+            "SELECT kind FROM cash_moves ORDER BY id")]
+        self.assertEqual(kinds, ["revenue", "expense", "reversal", "expense"])
+        exp = con.execute(
+            "SELECT COALESCE(SUM(l.debit-l.credit),0) FROM journal_lines l"
+            " JOIN accounts a ON a.id=l.account_id WHERE a.code='5020'"
+        ).fetchone()[0]
+        self.assertEqual(exp, M(150))
+        audit = con.execute(
+            "SELECT details FROM audit_log WHERE action='تعديل حركة'"
+            " AND entity_id=?", (move_id,)).fetchone()[0]
+        self.assertIn("قبل:", audit)
+        self.assertIn("بعد:", audit)
+        # لا تعديل ولا حذف مرة ثانية للأصل المصحح
+        with self.assertRaises(svc.BusinessError):
+            svc.edit_expense_revenue(con, move_id, M(100), "نقل",
+                                     svc.today(), user_id=uid)
+        with self.assertRaises(svc.BusinessError):
+            svc.delete_expense_revenue(con, move_id, "حذف", user_id=uid)
+        self.assertEqual(svc.integrity_check(con), [])
+
+    def test_delete_revenue_once_with_reason(self):
+        con, uid = self.con, self.uid
+        move_id = svc.record_revenue(con, M(300), "إيراد بالغلط", user_id=uid)
+        self.assertEqual(svc.cashbox_balance(con), M(300))
+        with self.assertRaises(svc.BusinessError):
+            svc.delete_expense_revenue(con, move_id, "  ", user_id=uid)
+        svc.delete_expense_revenue(con, move_id, "سُجل مرتين", user_id=uid)
+        self.assertEqual(svc.cashbox_balance(con), 0)
+        self.assertEqual(svc.expense_revenue_status(con, move_id), "ملغاة")
+        # الأصل باقٍ في السجل
+        self.assertIsNotNone(con.execute(
+            "SELECT 1 FROM cash_moves WHERE id=?", (move_id,)).fetchone())
+        with self.assertRaises(svc.BusinessError):
+            svc.delete_expense_revenue(con, move_id, "مرة أخرى", user_id=uid)
+        with self.assertRaises(svc.BusinessError):
+            svc.edit_expense_revenue(con, move_id, M(200), "إيراد",
+                                     svc.today(), user_id=uid)
+        self.assertEqual(svc.integrity_check(con), [])
+
+    def test_sale_move_not_editable_here(self):
+        con, uid = self.con, self.uid
+        item = svc.add_item(con, "3001", "سكر", cost=M(10),
+                            price_retail=M(15), opening_qty=10_000, user_id=uid)
+        svc.post_sale(con, [(item, 1_000, M(15))], paid=M(15), user_id=uid)
+        move_id = con.execute(
+            "SELECT id FROM cash_moves WHERE kind='sale'").fetchone()[0]
+        with self.assertRaises(svc.BusinessError):
+            svc.edit_expense_revenue(con, move_id, M(10), "بيع",
+                                     svc.today(), user_id=uid)
+        with self.assertRaises(svc.BusinessError):
+            svc.delete_expense_revenue(con, move_id, "حذف", user_id=uid)
+
+    def test_locked_day_and_period_block_edit_delete(self):
+        con, uid = self.con, self.uid
+        svc.record_revenue(con, M(1000), "رأس مال", user_id=uid)
+        move_id = svc.record_expense(con, M(200), "إيجار", user_id=uid)
+        svc.close_day(con, M(800), "عد مطابق", user_id=uid)
+        with self.assertRaises(svc.BusinessError):
+            svc.edit_expense_revenue(con, move_id, M(150), "إيجار",
+                                     svc.today(), user_id=uid)
+        with self.assertRaises(svc.BusinessError):
+            svc.delete_expense_revenue(con, move_id, "حذف", user_id=uid)
+        # فترة مقفلة أيضاً
+        con2_move = svc.record_expense(con, M(50), "كهرباء",
+                                       move_date="2026-01-15", user_id=uid)
+        svc.close_period(con, "2026-01-31", user_id=uid)
+        with self.assertRaises(svc.BusinessError):
+            svc.delete_expense_revenue(con, con2_move, "حذف", user_id=uid)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

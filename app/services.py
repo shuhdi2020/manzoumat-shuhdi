@@ -469,12 +469,13 @@ def next_invoice_number(con, inv_type) -> str:
 def _cash_move(con, direction, amount, kind, doc_type, doc_id, user_id, notes=None,
                move_date=None):
     if amount <= 0:
-        return
-    con.execute(
+        return None
+    cur = con.execute(
         "INSERT INTO cash_moves(direction,amount,kind,doc_type,doc_id,move_date,user_id,notes)"
         " VALUES(?,?,?,?,?,?,?,?)",
         (direction, amount, kind, doc_type, doc_id, move_date or today(), user_id, notes),
     )
+    return cur.lastrowid
 
 
 def post_sale(con, lines, party_id=None, paid=0, discount=0, user_id=None,
@@ -702,51 +703,153 @@ def pay_party(con, party_id, amount, user_id=None, notes=None, move_date=None):
     audit(con, user_id, "صرف مبلغ", "party", party_id, str(amount))
 
 
+def _ensure_date_open(con, move_date, cashbox="main"):
+    """منع تصحيح حركة في يوم مسكّر أو فترة مقفلة."""
+    row = con.execute(
+        "SELECT value FROM settings WHERE key='period_closed_until'").fetchone()
+    if row and row[0] and move_date <= row[0]:
+        raise BusinessError(
+            "هذه الحركة في فترة مقفلة — لا يمكن تعديلها أو حذفها. "
+            "البديل: سجّل حركة تصحيحية بتاريخ اليوم مع بيان واضح")
+    closed = con.execute(
+        "SELECT MAX(close_date) FROM day_closes WHERE cashbox=?", (cashbox,)).fetchone()[0]
+    if closed and move_date <= closed:
+        raise BusinessError(
+            "يوم هذه الحركة مسكّر بتسكير اليوم — لا يمكن تعديلها أو حذفها. "
+            "البديل: سجّل حركة تصحيحية بتاريخ اليوم مع بيان واضح")
+
+
+def _move_account_code(con, move):
+    """حساب الحركة الأصلي من قيدها المرتبط، أو الافتراضي للبيانات القديمة."""
+    row = con.execute(
+        "SELECT a.code FROM journal_entries e"
+        " JOIN journal_lines l ON l.entry_id=e.id"
+        " JOIN accounts a ON a.id=l.account_id"
+        " WHERE e.doc_type IN ('expense','revenue','correction') AND e.doc_id=?"
+        " AND a.code != '1010' ORDER BY e.id DESC LIMIT 1", (move["id"],)).fetchone()
+    if row:
+        return row[0]
+    return "5020" if move["kind"] == "expense" else "4030"
+
+
+def expense_revenue_status(con, cash_move_id):
+    """حالة الحركة: '' سارية، 'مصححة' بعد تعديل، 'ملغاة' بعد حذف/عكس."""
+    row = con.execute(
+        "SELECT action FROM audit_log WHERE entity='cash_move' AND entity_id=?"
+        " AND action IN ('تعديل حركة','إلغاء حركة','قيد عكسي')"
+        " ORDER BY id DESC LIMIT 1", (cash_move_id,)).fetchone()
+    if not row:
+        return ""
+    return "مصححة" if row[0] == "تعديل حركة" else "ملغاة"
+
+
+def _get_editable_move(con, cash_move_id):
+    move = con.execute("SELECT * FROM cash_moves WHERE id=?",
+                       (cash_move_id,)).fetchone()
+    if not move:
+        raise BusinessError("الحركة غير موجودة")
+    if move["kind"] not in ("expense", "revenue"):
+        raise BusinessError(
+            "حركات البيع والشراء لا تُعدَّل ولا تُحذف من هنا — "
+            "تصحيحها من فاتورتها أو مرتجعها")
+    status = expense_revenue_status(con, cash_move_id)
+    if status:
+        raise BusinessError(f"هذه الحركة {status} أصلاً — لا يمكن تعديلها أو حذفها مرة ثانية")
+    _ensure_date_open(con, move["move_date"], move["cashbox"])
+    return move
+
+
+def _reverse_move(con, move, memo, user_id, move_date=None):
+    """قيد عكسي + حركة صندوق عكسية للأصل دون مساس به."""
+    amount, account = move["amount"], _move_account_code(con, move)
+    date = move_date or move["move_date"]
+    if move["kind"] == "expense":
+        post_journal(con, date, "reversal", move["id"], memo, user_id,
+                     [("1010", amount, 0, None), (account, 0, amount, None)])
+        _cash_move(con, "in", amount, "reversal", "cash_move", move["id"],
+                   user_id, memo, date)
+    else:
+        post_journal(con, date, "reversal", move["id"], memo, user_id,
+                     [(account, amount, 0, None), ("1010", 0, amount, None)])
+        _cash_move(con, "out", amount, "reversal", "cash_move", move["id"],
+                   user_id, memo, date)
+
+
 def record_expense(con, amount, memo, user_id=None, move_date=None, account="5020"):
     if amount <= 0:
         raise BusinessError("اكتب مبلغاً صحيحاً")
     move_date = move_date or today()
-    post_journal(con, move_date, "expense", None, memo, user_id,
+    move_id = _cash_move(con, "out", amount, "expense", None, None, user_id, memo, move_date)
+    post_journal(con, move_date, "expense", move_id, memo, user_id,
                  [(account, amount, 0, None), ("1010", 0, amount, None)])
-    _cash_move(con, "out", amount, "expense", None, None, user_id, memo, move_date)
-    audit(con, user_id, "مصروف", None, None, memo)
+    audit(con, user_id, "مصروف", "cash_move", move_id, memo)
+    return move_id
 
 
 def record_revenue(con, amount, memo, user_id=None, move_date=None):
     if amount <= 0:
         raise BusinessError("اكتب مبلغاً صحيحاً")
     move_date = move_date or today()
-    post_journal(con, move_date, "revenue", None, memo, user_id,
+    move_id = _cash_move(con, "in", amount, "revenue", None, None, user_id, memo, move_date)
+    post_journal(con, move_date, "revenue", move_id, memo, user_id,
                  [("1010", amount, 0, None), ("4030", 0, amount, None)])
-    _cash_move(con, "in", amount, "revenue", None, None, user_id, memo, move_date)
-    audit(con, user_id, "إيراد", None, None, memo)
+    audit(con, user_id, "إيراد", "cash_move", move_id, memo)
+    return move_id
+
+
+def edit_expense_revenue(con, cash_move_id, amount, memo, move_date,
+                         kind=None, user_id=None):
+    """تعديل مصروف/إيراد: عكسي للأصل + قيد مصحح مرتبط، بلا مسح للتاريخ."""
+    move = _get_editable_move(con, cash_move_id)
+    kind = kind or move["kind"]
+    memo = (memo or "").strip()
+    if kind not in ("expense", "revenue"):
+        raise BusinessError("اختر نوع الحركة: مصروف أو إيراد")
+    if amount <= 0:
+        raise BusinessError("اكتب مبلغاً صحيحاً أكبر من صفر")
+    if not memo:
+        raise BusinessError("اكتب بيان الحركة")
+    try:
+        datetime.date.fromisoformat(move_date)
+    except (TypeError, ValueError):
+        raise BusinessError("اكتب تاريخاً صحيحاً بصيغة سنة-شهر-يوم")
+    _ensure_date_open(con, move_date, move["cashbox"])
+    if (amount == move["amount"] and memo == (move["notes"] or "")
+            and move_date == move["move_date"] and kind == move["kind"]):
+        raise BusinessError("لا يوجد تغيير لحفظه — عدّل قيمة واحدة على الأقل")
+    before = (f"{'مصروف' if move['kind']=='expense' else 'إيراد'} {move['amount']}"
+              f" بتاريخ {move['move_date']}: {move['notes'] or ''}")
+    _reverse_move(con, move, f"قيد عكسي لتعديل حركة #{cash_move_id}", user_id)
+    account = _move_account_code(con, move) if kind == move["kind"] else (
+        "5020" if kind == "expense" else "4030")
+    direction = "out" if kind == "expense" else "in"
+    new_id = _cash_move(con, direction, amount, kind, "correction", cash_move_id,
+                        user_id, memo, move_date)
+    lines = ([(account, amount, 0, None), ("1010", 0, amount, None)]
+             if kind == "expense" else
+             [("1010", amount, 0, None), (account, 0, amount, None)])
+    post_journal(con, move_date, "correction", new_id,
+                 f"تصحيح حركة #{cash_move_id}: {memo}", user_id, lines)
+    after = (f"{'مصروف' if kind=='expense' else 'إيراد'} {amount}"
+             f" بتاريخ {move_date}: {memo}")
+    audit(con, user_id, "تعديل حركة", "cash_move", cash_move_id,
+          f"قبل: {before} | بعد: {after} | الحركة المصححة #{new_id}")
+    return new_id
+
+
+def delete_expense_revenue(con, cash_move_id, reason, user_id=None):
+    """حذف مصروف/إيراد = إلغاء بقيد عكسي موثق السبب، والأصل باقٍ."""
+    if not (reason or "").strip():
+        raise BusinessError("اكتب سبب الحذف — التوثيق إلزامي")
+    move = _get_editable_move(con, cash_move_id)
+    memo = f"إلغاء حركة #{cash_move_id}: {reason.strip()}"
+    _reverse_move(con, move, memo, user_id)
+    audit(con, user_id, "إلغاء حركة", "cash_move", cash_move_id, reason.strip())
 
 
 def reverse_expense_revenue(con, cash_move_id, reason, user_id=None):
-    """تصحيح مصروف/إيراد مرحّل بقيد عكسي موثق — لا تعديل ولا حذف للأصل."""
-    if not (reason or "").strip():
-        raise BusinessError("اكتب سبب القيد العكسي — التوثيق إلزامي")
-    move = con.execute("SELECT * FROM cash_moves WHERE id=?",
-                       (cash_move_id,)).fetchone()
-    if not move or move["kind"] not in ("expense", "revenue"):
-        raise BusinessError("القيد العكسي للمصروفات والإيرادات المستقلة فقط")
-    if con.execute("SELECT 1 FROM audit_log WHERE action='قيد عكسي'"
-                   " AND entity='cash_move' AND entity_id=?",
-                   (cash_move_id,)).fetchone():
-        raise BusinessError("هذه الحركة عُكست أصلاً من قبل")
-    amount = move["amount"]
-    memo = f"قيد عكسي لحركة #{cash_move_id}: {reason.strip()}"
-    if move["kind"] == "expense":
-        post_journal(con, today(), "reversal", cash_move_id, memo, user_id,
-                     [("1010", amount, 0, None), ("5020", 0, amount, None)])
-        _cash_move(con, "in", amount, "reversal", "cash_move", cash_move_id,
-                   user_id, memo)
-    else:
-        post_journal(con, today(), "reversal", cash_move_id, memo, user_id,
-                     [("4030", amount, 0, None), ("1010", 0, amount, None)])
-        _cash_move(con, "out", amount, "reversal", "cash_move", cash_move_id,
-                   user_id, memo)
-    audit(con, user_id, "قيد عكسي", "cash_move", cash_move_id, reason.strip())
+    """توافق خلفي: القيد العكسي هو نفسه إلغاء الحركة الموثق."""
+    delete_expense_revenue(con, cash_move_id, reason, user_id=user_id)
 
 
 def cashbox_balance(con, cashbox="main") -> int:
