@@ -1280,15 +1280,16 @@ class SettingsPage(QWidget):
                                         [280, 180, 120])
         self.users_table.setMinimumHeight(170)
         self.users_table.itemSelectionChanged.connect(self._sync_user_buttons)
+        self.users_table.cellDoubleClicked.connect(lambda r, c: self.edit_user())
         root.addWidget(self.users_table)
         ubtns = QHBoxLayout()
-        self.role_btn = W.edit_btn("تعديل الدور")
-        self.role_btn.clicked.connect(self.edit_role)
-        ubtns.addWidget(self.role_btn)
-        self.pass_btn = W.ghost_btn("إعادة تعيين كلمة السر")
-        self.pass_btn.clicked.connect(self.reset_password)
-        ubtns.addWidget(self.pass_btn)
-        self.active_btn = W.danger_btn("تعطيل")
+        self.edit_user_btn = W.edit_btn("تعديل مستخدم")
+        self.edit_user_btn.clicked.connect(self.edit_user)
+        ubtns.addWidget(self.edit_user_btn)
+        self.delete_user_btn = W.danger_btn("حذف نهائي")
+        self.delete_user_btn.clicked.connect(self.delete_user)
+        ubtns.addWidget(self.delete_user_btn)
+        self.active_btn = W.ghost_btn("تعطيل")
         self.active_btn.clicked.connect(self.toggle_active)
         ubtns.addWidget(self.active_btn)
         ubtns.addStretch()
@@ -1357,67 +1358,39 @@ class SettingsPage(QWidget):
 
     def _sync_user_buttons(self):
         uid = self._selected_user_id()
-        for b in (self.role_btn, self.pass_btn, self.active_btn):
-            b.setEnabled(uid is not None)
+        is_self = uid is not None and int(uid) == int(self.user["id"])
+        self.edit_user_btn.setEnabled(uid is not None)
+        self.delete_user_btn.setEnabled(uid is not None and not is_self)
+        self.active_btn.setEnabled(uid is not None and not is_self)
         if uid is not None:
             row = self.users_table.currentRow()
             self.active_btn.setText("تعطيل" if self._user_active[row] else "تفعيل")
 
-    def edit_role(self):
+    def edit_user(self):
         uid = self._selected_user_id()
         if uid is None:
             return
         rec = self.con.execute("SELECT username,role FROM users WHERE id=?",
                                (uid,)).fetchone()
         dlg = QDialog(self)
-        dlg.setWindowTitle(f"تعديل دور {rec['username']}")
-        dlg.setMinimumWidth(360)
+        dlg.setWindowTitle(f"تعديل مستخدم — {rec['username']}")
+        dlg.setMinimumWidth(420)
         form = QFormLayout(dlg)
+        username = QLineEdit(rec["username"])
         role = QComboBox()
         for label, key in [("مدير", "manager"), ("كاشير", "cashier"),
                            ("محاسب", "accountant"), ("مخزن", "store")]:
             role.addItem(label, key)
         role.setCurrentIndex(max(0, role.findData(rec["role"])))
-        form.addRow("الدور", role)
-        error = W.error_label()
-        form.addRow(error)
-        save = W.primary_btn("حفظ التعديل")
-        cancel = W.ghost_btn("إلغاء")
-        cancel.clicked.connect(dlg.reject)
-        btns = QHBoxLayout()
-        btns.addWidget(save)
-        btns.addWidget(cancel)
-        form.addRow(btns)
-
-        def do_save():
-            try:
-                svc.update_user_role(self.con, uid, role.currentData(),
-                                     actor_id=self.user["id"])
-                self.con.commit()
-            except svc.BusinessError as exc:
-                self.con.rollback()
-                W.set_inline_error(error, exc)
-                return
-            dlg.accept()
-            self.refresh()
-        save.clicked.connect(do_save)
-        dlg.exec()
-
-    def reset_password(self):
-        uid = self._selected_user_id()
-        if uid is None:
-            return
-        rec = self.con.execute("SELECT username FROM users WHERE id=?",
-                               (uid,)).fetchone()
-        dlg = QDialog(self)
-        dlg.setWindowTitle(f"كلمة سر جديدة — {rec['username']}")
-        dlg.setMinimumWidth(380)
-        form = QFormLayout(dlg)
         new_pass = QLineEdit()
         new_pass.setEchoMode(QLineEdit.Password)
+        new_pass.setPlaceholderText("فارغة = بلا تغيير")
         confirm_pass = QLineEdit()
         confirm_pass.setEchoMode(QLineEdit.Password)
-        form.addRow("كلمة السر الجديدة", new_pass)
+        confirm_pass.setPlaceholderText("فارغة = بلا تغيير")
+        form.addRow("اسم المستخدم", username)
+        form.addRow("الدور", role)
+        form.addRow("كلمة سر جديدة", new_pass)
         form.addRow("تأكيد كلمة السر", confirm_pass)
         error = W.error_label()
         form.addRow(error)
@@ -1434,17 +1407,50 @@ class SettingsPage(QWidget):
                 W.set_inline_error(error, "كلمتا السر غير متطابقتين")
                 return
             try:
-                svc.reset_user_password(self.con, uid, new_pass.text(),
-                                        actor_id=self.user["id"])
+                updated = svc.update_user(
+                    self.con, uid, username.text(), role.currentData(),
+                    new_password=new_pass.text() or None,
+                    actor_id=self.user["id"])
                 self.con.commit()
             except svc.BusinessError as exc:
                 self.con.rollback()
                 W.set_inline_error(error, exc)
                 return
+            if int(uid) == int(self.user["id"]):
+                # تحديث اسم/دور الجلسة والشريط الجانبي فوراً
+                try:
+                    self.user["username"] = updated["username"]
+                    self.user["role"] = updated["role"]
+                except TypeError:
+                    pass
+                win = self.window()
+                if hasattr(win, "refresh_user_label"):
+                    win.refresh_user_label()
             dlg.accept()
-            W.show_info(self, "تم تعيين كلمة سر جديدة")
+            self.refresh()
         save.clicked.connect(do_save)
+        confirm_pass.returnPressed.connect(do_save)
         dlg.exec()
+
+    def delete_user(self):
+        uid = self._selected_user_id()
+        if uid is None:
+            return
+        rec = self.con.execute("SELECT username FROM users WHERE id=?",
+                               (uid,)).fetchone()
+        if not W.confirm(
+                self, f"حذف المستخدم «{rec['username']}» نهائياً؟\n"
+                      "هذا حذف نهائي لا رجعة فيه، ويُسمح فقط لمستخدم بلا "
+                      "سجل تدقيق أو حركات. من له تاريخ يُعطَّل ولا يُحذف."):
+            return
+        try:
+            svc.delete_user(self.con, uid, actor_id=self.user["id"])
+            self.con.commit()
+        except svc.BusinessError as exc:
+            self.con.rollback()
+            W.show_error(self, str(exc))
+            return
+        self.refresh()
 
     def toggle_active(self):
         uid = self._selected_user_id()

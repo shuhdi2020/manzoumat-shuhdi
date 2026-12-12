@@ -222,6 +222,63 @@ class EditDeleteTest(unittest.TestCase):
         with self.assertRaises(svc.BusinessError):
             svc.delete_expense_revenue(con, con2_move, "حذف", user_id=uid)
 
+    def test_update_user_name_role_password(self):
+        con, uid = self.con, self.uid
+        cashier = svc.create_user(con, "كاشير1", "1111", "cashier", user_id=uid)
+        svc.create_user(con, "محاسب1", "2222", "accountant", user_id=uid)
+        with self.assertRaises(svc.BusinessError):
+            svc.update_user(con, cashier, "محاسب1", "cashier", actor_id=uid)
+        svc.update_user(con, cashier, "كاشير المحل", "store",
+                        new_password="9999", actor_id=uid)
+        row = con.execute("SELECT username,role FROM users WHERE id=?",
+                          (cashier,)).fetchone()
+        self.assertEqual((row["username"], row["role"]), ("كاشير المحل", "store"))
+        self.assertIsNotNone(svc.authenticate(con, "كاشير المحل", "9999"))
+        actions = [r[0] for r in con.execute(
+            "SELECT action FROM audit_log WHERE entity='user' AND entity_id=?"
+            " ORDER BY id", (cashier,))]
+        self.assertIn("تعديل اسم مستخدم", actions)
+        self.assertIn("تعديل دور مستخدم", actions)
+        self.assertIn("إعادة تعيين كلمة سر", actions)
+        # كلمة السر لا تُسجل في التدقيق
+        details = " ".join(r[0] or "" for r in con.execute(
+            "SELECT details FROM audit_log WHERE entity='user' AND entity_id=?",
+            (cashier,)))
+        self.assertNotIn("9999", details)
+
+    def test_delete_user_no_history_and_with_history(self):
+        con, uid = self.con, self.uid
+        fresh = svc.create_user(con, "جديد", "1111", "cashier", user_id=uid)
+        svc.delete_user(con, fresh, actor_id=uid)
+        self.assertIsNone(con.execute(
+            "SELECT 1 FROM users WHERE id=?", (fresh,)).fetchone())
+        # مستخدم له تاريخ: قام بحركة
+        worker = svc.create_user(con, "عامل", "1111", "cashier", user_id=uid)
+        svc.record_expense(con, M(10), "نقل", user_id=worker)
+        with self.assertRaises(svc.BusinessError):
+            svc.delete_user(con, worker, actor_id=uid)
+        # التعطيل هو البديل ويعمل
+        svc.set_user_active(con, worker, False, actor_id=uid)
+        self.assertEqual(con.execute(
+            "SELECT active FROM users WHERE id=?", (worker,)).fetchone()[0], 0)
+
+    def test_user_self_and_last_manager_protection(self):
+        con, uid = self.con, self.uid
+        with self.assertRaises(svc.BusinessError):
+            svc.delete_user(con, uid, actor_id=uid)
+        with self.assertRaises(svc.BusinessError):
+            svc.set_user_active(con, uid, False, actor_id=uid)
+        with self.assertRaises(svc.BusinessError):
+            svc.update_user(con, uid, "مدير", "cashier", actor_id=uid)
+        # مدير آخر يحاول حذف/تعطيل/تخفيض آخر مدير نشط وحيد
+        other = svc.create_user(con, "مساعد", "1111", "cashier", user_id=uid)
+        with self.assertRaises(svc.BusinessError):
+            svc.delete_user(con, uid, actor_id=other)
+        with self.assertRaises(svc.BusinessError):
+            svc.set_user_active(con, uid, False, actor_id=other)
+        with self.assertRaises(svc.BusinessError):
+            svc.update_user(con, uid, "مدير", "store", actor_id=other)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

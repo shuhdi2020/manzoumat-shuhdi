@@ -36,7 +36,7 @@ ROLES = {"manager": "مدير", "cashier": "كاشير",
 class MainWindow(QMainWindow):
     def __init__(self, con, user):
         super().__init__()
-        self.con, self.user = con, user
+        self.con, self.user = con, dict(user)
         self.setWindowTitle(APP_NAME)
         self.resize(1280, 800)
 
@@ -64,17 +64,17 @@ class MainWindow(QMainWindow):
 
         self.stack = QStackedWidget()
         self.pages = {
-            "dashboard": DashboardPage(con, user),
-            "pos": PosPage(con, user, "sale"),
-            "returns": PosPage(con, user, "return"),
-            "items": ItemsPage(con, user),
-            "parties": PartiesPage(con, user),
-            "purchases": PurchasesPage(con, user),
-            "expenses": ExpensesPage(con, user),
-            "cashbox": CashboxPage(con, user),
-            "reports": ReportsPage(con, user),
-            "settings": SettingsPage(con, user),
-            "about": AboutPage(con, user),
+            "dashboard": DashboardPage(con, self.user),
+            "pos": PosPage(con, self.user, "sale"),
+            "returns": PosPage(con, self.user, "return"),
+            "items": ItemsPage(con, self.user),
+            "parties": PartiesPage(con, self.user),
+            "purchases": PurchasesPage(con, self.user),
+            "expenses": ExpensesPage(con, self.user),
+            "cashbox": CashboxPage(con, self.user),
+            "reports": ReportsPage(con, self.user),
+            "settings": SettingsPage(con, self.user),
+            "about": AboutPage(con, self.user),
         }
         self.nav_buttons = {}
         for label, key in PAGES:
@@ -100,10 +100,11 @@ class MainWindow(QMainWindow):
         calc_btn.clicked.connect(lambda: CalculatorDialog(self).exec())
         side.addWidget(calc_btn)
         side.addSpacing(10)
-        who = QLabel(f"{user['username']} — {ROLES.get(user['role'], user['role'])}")
-        who.setObjectName("brandSub")
-        who.setAlignment(Qt.AlignCenter)
-        side.addWidget(who)
+        self.who_label = QLabel()
+        self.who_label.setObjectName("brandSub")
+        self.who_label.setAlignment(Qt.AlignCenter)
+        self.refresh_user_label()
+        side.addWidget(self.who_label)
 
         side_scroll = QScrollArea()
         side_scroll.setWidgetResizable(True)
@@ -141,6 +142,10 @@ class MainWindow(QMainWindow):
         timer.timeout.connect(self._tick)
         timer.start(1000)
         self.show_page("dashboard")
+
+    def refresh_user_label(self):
+        self.who_label.setText(
+            f"{self.user['username']} — {ROLES.get(self.user['role'], self.user['role'])}")
 
     def _tick(self):
         days = ["الاثنين", "الثلاثاء", "الأربعاء", "الخميس",

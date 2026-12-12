@@ -137,6 +137,81 @@ def set_user_active(con, target_id, active, actor_id=None):
           "user", target_id, target["username"])
 
 
+def update_user(con, target_id, username, role, new_password=None, actor_id=None):
+    """تعديل اسم/دور/كلمة سر مستخدم — حفظ صريح وتدقيق لكل تغيير."""
+    target = _get_user(con, target_id)
+    username = (username or "").strip()
+    if not username:
+        raise BusinessError("اكتب اسم المستخدم")
+    if role not in ROLES:
+        raise BusinessError("دور غير معروف")
+    if con.execute("SELECT 1 FROM users WHERE username=? AND id!=?",
+                   (username, target_id)).fetchone():
+        raise BusinessError(f"اسم المستخدم «{username}» موجود أصلاً — اختر اسماً آخر")
+    if (target["role"] == "manager" and target["active"] and role != "manager"
+            and _active_managers(con) <= 1):
+        raise BusinessError("لا يمكن تخفيض دور آخر مدير نشط — عيّن مديراً آخر أولاً")
+    if new_password and len(new_password) < 4:
+        raise BusinessError("كلمة السر قصيرة — 4 خانات على الأقل")
+    changed = False
+    if username != target["username"]:
+        con.execute("UPDATE users SET username=? WHERE id=?", (username, target_id))
+        audit(con, actor_id, "تعديل اسم مستخدم", "user", target_id,
+              f"{target['username']} ← {username}")
+        changed = True
+    if role != target["role"]:
+        con.execute("UPDATE users SET role=? WHERE id=?", (role, target_id))
+        audit(con, actor_id, "تعديل دور مستخدم", "user", target_id,
+              f"{username}: {target['role']} ← {role}")
+        changed = True
+    if new_password:
+        digest, salt = dbmod.hash_password(new_password)
+        con.execute("UPDATE users SET password_hash=?,salt=? WHERE id=?",
+                    (digest, salt, target_id))
+        audit(con, actor_id, "إعادة تعيين كلمة سر", "user", target_id, username)
+        changed = True
+    if not changed:
+        raise BusinessError("لا يوجد تغيير لحفظه — عدّل قيمة واحدة على الأقل")
+    return _get_user(con, target_id)
+
+
+def user_has_history(con, target_id):
+    """أي أثر للمستخدم: تدقيق قام به أو حركات باسمه (عدا سجل إنشائه)."""
+    if con.execute("SELECT 1 FROM audit_log WHERE user_id=? LIMIT 1",
+                   (target_id,)).fetchone():
+        return True
+    if con.execute(
+            "SELECT 1 FROM audit_log WHERE entity='user' AND entity_id=?"
+            " AND action!='إضافة مستخدم' LIMIT 1", (target_id,)).fetchone():
+        return True
+    for table in ("journal_entries", "stock_moves", "invoices",
+                  "cash_moves", "day_closes", "payroll_runs"):
+        try:
+            if con.execute(f"SELECT 1 FROM {table} WHERE user_id=? LIMIT 1",
+                           (target_id,)).fetchone():
+                return True
+        except sqlite3.OperationalError:
+            continue
+    return False
+
+
+def delete_user(con, target_id, actor_id=None):
+    """حذف نهائي فقط لمستخدم بلا تاريخ؛ صاحب التاريخ يُعطَّل لا يُمحى."""
+    target = _get_user(con, target_id)
+    if actor_id is not None and int(actor_id) == int(target_id):
+        raise BusinessError("لا يمكنك حذف حسابك بنفسك")
+    if (target["role"] == "manager" and target["active"]
+            and _active_managers(con) <= 1):
+        raise BusinessError("لا يمكن حذف آخر مدير نشط — عيّن مديراً آخر أولاً")
+    if user_has_history(con, target_id):
+        raise BusinessError(
+            f"المستخدم «{target['username']}» له سجل تدقيق أو حركات، "
+            "فلا يُحذف نهائياً حتى يبقى الأثر — البديل: عطّله بزر التعطيل")
+    con.execute("DELETE FROM users WHERE id=?", (target_id,))
+    audit(con, actor_id, "حذف مستخدم نهائياً", "user", target_id,
+          target["username"])
+
+
 def authenticate(con, username, password):
     row = con.execute(
         "SELECT * FROM users WHERE username=? AND active=1", (username.strip(),)
