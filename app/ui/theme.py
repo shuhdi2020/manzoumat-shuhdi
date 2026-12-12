@@ -18,6 +18,11 @@ QPushButton.nav {{
 QPushButton.nav:hover {{ background: {C['navy_soft']}; color: white; }}
 QPushButton.nav:checked {{ background: {C['gold']}; color: {C['navy_dark']}; font-weight: bold; }}
 QLabel#pageTitle {{ font-size: 24px; font-weight: bold; color: {C['navy']}; }}
+QLabel.returnTitle {{ font-size: 24px; font-weight: bold; color: {C['red']}; }}
+QLabel.returnBadge {{
+    background: #FDECEA; color: {C['red']}; font-weight: bold; font-size: 14px;
+    border: 1px solid #E8B4AE; border-radius: 10px; padding: 4px 14px;
+}}
 QLabel.hint {{ color: {C['muted']}; font-size: 13px; }}
 QFrame.card {{
     background: {C['white']}; border: 1px solid {C['line']}; border-radius: 14px;
@@ -29,6 +34,11 @@ QPushButton.primary {{
     border: none; border-radius: 10px; padding: 10px 22px; font-size: 16px;
 }}
 QPushButton.primary:hover {{ background: {C['gold_light']}; }}
+QPushButton.returnPrimary {{
+    background: {C['red']}; color: white; font-weight: bold;
+    border: none; border-radius: 10px; padding: 10px 22px; font-size: 16px;
+}}
+QPushButton.returnPrimary:hover {{ background: #A93226; }}
 QPushButton.ghost {{
     background: {C['white']}; color: {C['navy']}; border: 1px solid {C['line']};
     border-radius: 10px; padding: 10px 18px; font-size: 15px;
@@ -67,7 +77,11 @@ QHeaderView::section {{
     padding: 8px; border: none; font-size: 14px;
 }}
 QTableWidget::item:selected {{ background: {C['gold_light']}; color: {C['navy_dark']}; }}
+QTableWidget.returnTable {{ border: 2px solid #E8B4AE; }}
+QTableWidget.returnTable QHeaderView::section {{ background: #922B21; color: white; }}
+QTableWidget.returnTable::item:selected {{ background: #FADBD8; color: {C['ink']}; }}
 QLabel.total {{ font-size: 30px; font-weight: bold; color: {C['navy']}; }}
+QLabel.totalReturn {{ font-size: 30px; font-weight: bold; color: {C['red']}; }}
 QLabel.ok {{ color: {C['green']}; font-weight: bold; }}
 QLabel.bad {{ color: {C['red']}; font-weight: bold; }}
 QLabel.warn {{ color: {C['amber']}; font-weight: bold; }}

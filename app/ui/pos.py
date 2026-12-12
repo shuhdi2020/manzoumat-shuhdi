@@ -23,9 +23,12 @@ class PosPage(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 16, 20, 16)
         root.setSpacing(12)
+        is_return = self.mode != "sale"
         root.addLayout(W.title(
             "نقطة البيع" if self.mode == "sale" else "ترجيع مبيعات",
-            "امسح الباركود أو ابحث بالاسم — عدّل الكمية والسعر داخل الخلية نفسها، و✗ لحذف السطر"))
+            "امسح الباركود أو ابحث بالاسم — عدّل الكمية والسعر داخل الخلية نفسها، و✗ لحذف السطر",
+            badge="مرتجع" if is_return else None,
+            title_class="returnTitle" if is_return else None))
 
         top = QHBoxLayout()
         self.search = QLineEdit()
@@ -46,6 +49,8 @@ class PosPage(QWidget):
         body = QHBoxLayout()
         self.table = W.make_table(
             ["الصنف", "الكمية", "السعر", "القيمة", ""], [260, 110, 110, 130, 60])
+        if is_return:
+            self.table.setProperty("class", "returnTable")
         self.table.cellClicked.connect(self.on_cell)
         self._refreshing = False
         self._delegate = W.InlineNumberDelegate(self.table)
@@ -62,7 +67,8 @@ class PosPage(QWidget):
         side = QVBoxLayout()
         side.setSpacing(10)
         self.total_label = QLabel("0")
-        self.total_label.setProperty("class", "total")
+        self.total_label.setProperty(
+            "class", "total" if self.mode == "sale" else "totalReturn")
         self.total_label.setAlignment(Qt.AlignCenter)
         side.addWidget(QLabel("الإجمالي"))
         side.addWidget(self.total_label)
@@ -80,6 +86,8 @@ class PosPage(QWidget):
         side.addWidget(self.remaining_label)
         self.post_btn = W.primary_btn("ترحيل الفاتورة" if self.mode == "sale"
                                       else "ترحيل الترجيع")
+        if is_return:
+            self.post_btn.setProperty("class", "returnPrimary")
         self.post_btn.clicked.connect(self.post)
         side.addWidget(self.post_btn)
         if self.mode == "sale":

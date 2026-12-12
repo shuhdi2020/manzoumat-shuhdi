@@ -9,12 +9,35 @@ from PySide6.QtWidgets import (
 from ..config import fmt_money, fmt_qty, to_minor
 
 
-def title(text, hint=None):
+def set_class(widget, cls):
+    widget.setProperty("class", cls)
+    widget.style().unpolish(widget)
+    widget.style().polish(widget)
+
+
+def title(text, hint=None, badge=None, title_class=None):
     box = QVBoxLayout()
     box.setSpacing(2)
     lbl = QLabel(text)
-    lbl.setObjectName("pageTitle")
-    box.addWidget(lbl)
+    if title_class:
+        lbl.setProperty("class", title_class)
+    else:
+        lbl.setObjectName("pageTitle")
+    if badge:
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        row.addWidget(lbl)
+        b = QLabel(badge)
+        b.setProperty("class", "returnBadge")
+        row.addWidget(b)
+        row.addStretch()
+        box.addLayout(row)
+        box.title_label = lbl
+        box.badge_label = b
+    else:
+        box.addWidget(lbl)
+        box.title_label = lbl
+        box.badge_label = None
     if hint:
         h = QLabel(hint)
         h.setProperty("class", "hint")

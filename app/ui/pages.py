@@ -708,7 +708,12 @@ class PurchasesPage(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 16, 20, 16)
         root.setSpacing(12)
-        root.addLayout(W.title("المشتريات", "امسح الباركود أو ابحث — عدّل الكمية والتكلفة داخل الخلية نفسها، و✗ لحذف السطر"))
+        self._title = W.title(
+            "المشتريات",
+            "امسح الباركود أو ابحث — عدّل الكمية والتكلفة داخل الخلية نفسها، و✗ لحذف السطر",
+            badge="مرتجع")
+        self._title.badge_label.hide()
+        root.addLayout(self._title)
         top = QHBoxLayout()
         self.search = QLineEdit()
         self.search.setPlaceholderText("باركود / كود / اسم الصنف…")
@@ -720,6 +725,7 @@ class PurchasesPage(QWidget):
         self.mode = QComboBox()
         self.mode.addItem("فاتورة شراء", "purchase")
         self.mode.addItem("ترجيع مشتريات", "purchase_return")
+        self.mode.currentIndexChanged.connect(self._apply_mode_style)
         top.addWidget(self.mode)
         root.addLayout(top)
         body = QHBoxLayout()
@@ -741,15 +747,17 @@ class PurchasesPage(QWidget):
         self.total_label.setAlignment(Qt.AlignCenter)
         side.addWidget(QLabel("الإجمالي"))
         side.addWidget(self.total_label)
-        side.addWidget(QLabel("مصروفات على الشراء (نقل وغيره)"))
+        self.extra_label = QLabel("مصروفات على الشراء (نقل وغيره)")
+        side.addWidget(self.extra_label)
         self.extra = W.money_input()
         side.addWidget(self.extra)
-        side.addWidget(QLabel("المدفوع"))
+        self.paid_label = QLabel("المدفوع")
+        side.addWidget(self.paid_label)
         self.paid = W.money_input()
         side.addWidget(self.paid)
-        post = W.primary_btn("ترحيل")
-        post.clicked.connect(self.post)
-        side.addWidget(post)
+        self.post_btn = W.primary_btn("ترحيل")
+        self.post_btn.clicked.connect(self.post)
+        side.addWidget(self.post_btn)
         clear = W.ghost_btn("مسح الكل")
         clear.clicked.connect(self.clear)
         side.addWidget(clear)
@@ -757,6 +765,37 @@ class PurchasesPage(QWidget):
         body.addLayout(side, 1)
         root.addLayout(body)
         self.refresh_suppliers()
+        self._apply_mode_style()
+
+    def _apply_mode_style(self):
+        """ترجيع المشتريات بهوية حمراء واضحة حتى لا يختلط بالشراء."""
+        is_return = self.mode.currentData() == "purchase_return"
+        title_lbl = self._title.title_label
+        title_lbl.setText("ترجيع مشتريات" if is_return else "المشتريات")
+        if is_return:
+            title_lbl.setObjectName("")
+            W.set_class(title_lbl, "returnTitle")
+            self._title.badge_label.show()
+        else:
+            W.set_class(title_lbl, "")
+            title_lbl.setObjectName("pageTitle")
+            title_lbl.style().unpolish(title_lbl)
+            title_lbl.style().polish(title_lbl)
+            self._title.badge_label.hide()
+        W.set_class(self.table, "returnTable" if is_return else "")
+        for w in (self.table.horizontalHeader(), self.table.viewport()):
+            w.style().unpolish(w)
+            w.style().polish(w)
+        self.table.update()
+        W.set_class(self.total_label, "totalReturn" if is_return else "total")
+        W.set_class(self.post_btn, "returnPrimary" if is_return else "primary")
+        self.post_btn.setText("ترحيل الترجيع" if is_return else "ترحيل")
+        self.paid_label.setText("المُستلم نقداً" if is_return else "المدفوع")
+        self.extra_label.setVisible(not is_return)
+        self.extra.setVisible(not is_return)
+        self.mode.setStyleSheet(
+            "color: #C0392B; font-weight: bold; border: 2px solid #E8B4AE;"
+            if is_return else "")
 
     def refresh_suppliers(self):
         self.supplier.clear()
