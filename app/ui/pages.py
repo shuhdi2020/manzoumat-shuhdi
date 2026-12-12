@@ -133,7 +133,8 @@ class ItemDialog(QDialog):
             stock_lbl.setWordWrap(True)
             form.addRow("المخزون الحالي", stock_lbl)
         else:
-            form.addRow("رصيد أول المدة (كمية)", self.opening)
+            self.opening.setText("0")
+            form.addRow("كمية افتتاحية (اختيارية)", self.opening)
         form.addRow("حد الطلب", self.reorder)
         self.expiry = QLineEdit()
         self.expiry.setPlaceholderText("2026-12-31 (اختياري)")
@@ -215,6 +216,90 @@ class ItemDialog(QDialog):
         self.accept()
 
 
+class AddQuantityDialog(QDialog):
+    """إضافة كمية لصنف موجود — مصدر واضح وقيد محاسبي تلقائي."""
+
+    def __init__(self, con, user, item_id, parent=None):
+        super().__init__(parent)
+        self.con, self.user, self.item_id = con, user, item_id
+        item = con.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone()
+        self.item = item
+        self.current_stock = svc.item_stock(con, item_id)
+        self.setWindowTitle(f"إضافة كمية لصنف موجود — {item['name']}")
+        self.setMinimumWidth(460)
+        form = QFormLayout(self)
+        self.current_lbl = QLabel(fmt_qty(self.current_stock))
+        form.addRow("المخزون الحالي", self.current_lbl)
+        self.qty = W.money_input()
+        self.qty.textChanged.connect(self._update_after)
+        form.addRow("الكمية المضافة", self.qty)
+        self.cost = W.money_input()
+        self.cost.setText(fmt_money(item["cost_avg"]))
+        form.addRow("سعر تكلفة الوحدة", self.cost)
+        self.source = QComboBox()
+        self.source.addItem("كمية افتتاحية", "opening")
+        self.source.addItem("شراء نقدي", "cash")
+        self.source.addItem("شراء آجل من مورد", "credit")
+        self.source.currentIndexChanged.connect(self._sync_supplier)
+        form.addRow("المصدر", self.source)
+        self.supplier = QComboBox()
+        self.supplier.addItem("اختر المورد…", None)
+        for r in con.execute(
+                "SELECT id,name FROM parties WHERE active=1"
+                " AND kind IN ('supplier','both') ORDER BY name"):
+            self.supplier.addItem(r["name"], r["id"])
+        self.supplier_lbl = QLabel("المورد")
+        form.addRow(self.supplier_lbl, self.supplier)
+        self.after_lbl = QLabel(fmt_qty(self.current_stock))
+        self.after_lbl.setProperty("class", "cardValue")
+        form.addRow("المخزون بعد الإضافة", self.after_lbl)
+        self.error = W.error_label()
+        form.addRow(self.error)
+        btns = QHBoxLayout()
+        save = W.primary_btn("حفظ الكمية")
+        save.clicked.connect(self.save)
+        cancel = W.ghost_btn("إلغاء")
+        cancel.clicked.connect(self.reject)
+        btns.addWidget(save)
+        btns.addWidget(cancel)
+        form.addRow(btns)
+        self._sync_supplier()
+        self.qty.setFocus()
+
+    def _sync_supplier(self):
+        credit = self.source.currentData() == "credit"
+        self.supplier_lbl.setVisible(credit)
+        self.supplier.setVisible(credit)
+
+    def _update_after(self):
+        try:
+            added = W.read_qty(self.qty)
+        except ValueError:
+            added = 0
+        self.after_lbl.setText(fmt_qty(self.current_stock + max(added, 0)))
+
+    def save(self):
+        try:
+            qty = W.read_qty(self.qty)
+            cost = W.read_money(self.cost)
+            if qty <= 0:
+                raise svc.BusinessError("اكتب كمية مضافة أكبر من صفر")
+            if cost < 0:
+                raise svc.BusinessError("سعر تكلفة الوحدة لا يكون سالباً")
+            source = self.source.currentData()
+            party_id = self.supplier.currentData() if source == "credit" else None
+            if source == "credit" and not party_id:
+                raise svc.BusinessError("الشراء الآجل يحتاج اختيار مورد من القائمة")
+            svc.add_quantity(self.con, self.item_id, qty, cost, source,
+                             party_id=party_id, user_id=self.user["id"])
+            self.con.commit()
+        except (svc.BusinessError, ValueError) as exc:
+            self.con.rollback()
+            W.set_inline_error(self.error, exc)
+            return
+        self.accept()
+
+
 class ItemsPage(QWidget):
     def __init__(self, con, user):
         super().__init__()
@@ -232,6 +317,9 @@ class ItemsPage(QWidget):
         add = W.primary_btn("إضافة صنف")
         add.clicked.connect(self.add_item)
         top.addWidget(add)
+        self.add_qty_btn = W.edit_btn("إضافة كمية")
+        self.add_qty_btn.clicked.connect(self.add_quantity)
+        top.addWidget(self.add_qty_btn)
         self.edit_btn = W.edit_btn("تعديل صنف")
         self.edit_btn.clicked.connect(self.edit_item)
         top.addWidget(self.edit_btn)
@@ -261,12 +349,21 @@ class ItemsPage(QWidget):
         item_id = self._selected_id()
         self.edit_btn.setEnabled(item_id is not None)
         self.delete_btn.setEnabled(item_id is not None)
+        self.add_qty_btn.setEnabled(
+            item_id is not None and self._active[self.table.currentRow()])
         if item_id is not None:
             active = self._active[self.table.currentRow()]
             self.delete_btn.setText("حذف صنف" if active else "تفعيل صنف")
 
     def add_item(self):
         if ItemDialog(self.con, self.user, self).exec():
+            self.refresh()
+
+    def add_quantity(self):
+        item_id = self._selected_id()
+        if item_id is None:
+            return
+        if AddQuantityDialog(self.con, self.user, item_id, self).exec():
             self.refresh()
 
     def edit_item(self):

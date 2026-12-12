@@ -371,6 +371,71 @@ def add_item(con, code, name, group_id=None, warehouse_id=None, unit="قطعة",
     return item_id
 
 
+ADD_QTY_SOURCES = {
+    "opening": "كمية افتتاحية",
+    "cash": "شراء نقدي",
+    "credit": "شراء آجل من مورد",
+}
+
+
+def add_quantity(con, item_id, qty_milli, unit_cost, source="opening",
+                 party_id=None, user_id=None, move_date=None):
+    """إضافة كمية لصنف موجود بقيد مزدوج وحركة مخزون موثقة.
+
+    افتتاحية: مدين مخزون / دائن أرصدة افتتاحية (حقوق ملكية).
+    نقدي: مدين مخزون / دائن صندوق + حركة صندوق.
+    آجل: مدين مخزون / دائن ذمم المورد (party_id إلزامي).
+    """
+    item = con.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone()
+    if not item:
+        raise BusinessError("الصنف غير موجود")
+    if not item["active"]:
+        raise BusinessError(f"الصنف «{item['name']}» معطّل — فعّله أولاً قبل إضافة كمية")
+    if item["is_service"]:
+        raise BusinessError(f"«{item['name']}» خدمة بلا مخزون — لا تُضاف له كمية")
+    if qty_milli <= 0:
+        raise BusinessError("اكتب كمية مضافة أكبر من صفر")
+    if unit_cost < 0:
+        raise BusinessError("سعر تكلفة الوحدة لا يكون سالباً")
+    if source not in ADD_QTY_SOURCES:
+        raise BusinessError("اختر مصدر الكمية: افتتاحية أو شراء نقدي أو شراء آجل")
+    supplier = None
+    if source == "credit":
+        if not party_id:
+            raise BusinessError("الشراء الآجل يحتاج اختيار مورد")
+        supplier = con.execute(
+            "SELECT * FROM parties WHERE id=? AND active=1"
+            " AND kind IN ('supplier','both')", (party_id,)).fetchone()
+        if not supplier:
+            raise BusinessError("اختر مورداً نشطاً من القائمة")
+    move_date = move_date or today()
+    value = round(qty_milli * unit_cost / 1000)
+    new_avg = _recompute_avg_cost(con, item_id, qty_milli, unit_cost)
+    doc_type = f"add_qty_{source}"
+    cur = con.execute(
+        "INSERT INTO stock_moves(item_id,warehouse_id,qty_in,unit_cost,doc_type,doc_id,move_date,user_id)"
+        " VALUES(?,?,?,?,?,?,?,?)",
+        (item_id, item["warehouse_id"], qty_milli, unit_cost, doc_type,
+         item_id, move_date, user_id),
+    )
+    move_id = cur.lastrowid
+    credit = {"opening": ("3020", None), "cash": ("1010", None),
+              "credit": ("2010", party_id)}[source]
+    memo = (f"إضافة كمية ({ADD_QTY_SOURCES[source]}): {item['name']}"
+            + (f" — {supplier['name']}" if supplier else ""))
+    post_journal(con, move_date, doc_type, move_id, memo, user_id,
+                 [("1040", value, 0, None), (credit[0], 0, value, credit[1])])
+    if source == "cash":
+        _cash_move(con, "out", value, "purchase", doc_type, move_id, user_id,
+                   memo, move_date)
+    audit(con, user_id, "إضافة كمية", "item", item_id,
+          f"{item['name']}: +{qty_milli / 1000:g} × {unit_cost} "
+          f"({ADD_QTY_SOURCES[source]}"
+          + (f" — {supplier['name']}" if supplier else "") + ")")
+    return {"stock": item_stock(con, item_id), "value": value,
+            "cost_avg": new_avg, "move_id": move_id}
+
+
 def next_item_code(con) -> str:
     row = con.execute(
         "SELECT MAX(CAST(code AS INTEGER)) FROM items WHERE code GLOB '[0-9]*'"
